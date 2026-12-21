@@ -109,10 +109,10 @@ Xiaomi, Samsung and others; see [dontkillmyapp.com](https://dontkillmyapp.com)) 
 they are exempt from battery optimization: Settings → Status → Battery says which it is, and a tap asks for the
 exemption.
 
-Once a day the app asks GitHub for the latest release and shows a notification when there is a newer one;
-Settings → Updates → Version installs it. The APK is downloaded and installed only if it is this app, signed with the
-same certificate, and newer; the first time, Android asks you to allow installing apps from BT handoff. Turn the check
-off in Settings → Updates if you update another way.
+The app can update itself: Settings → Updates → Version asks GitHub for the latest release, and a tap installs it.
+Turn on "Check for updates" next to it, and the app asks once a day and shows a notification when there is a newer
+release. The APK is downloaded and installed only if it is this app, signed with the same certificate, and newer; the
+first time, Android asks you to allow installing apps from BT handoff. The daily check is off until you turn it on.
 
 ### Obtainium and ObtainX
 
@@ -132,7 +132,7 @@ With Obtainium installed, the badge (on the phone) or the QR code (from a comput
 Both follow releases only, never the `latest` pre-release that every commit to main updates, unless you turn on
 "Include prereleases". Android itself refuses an update signed with another certificate, so check the first install
 (below). ObtainX can also check each release's [provenance attestation](#verify-downloads): set GitHub Build
-Verification to Enforce (it needs a GitHub token). If you update this way, turn the app's own check off.
+Verification to Enforce (it needs a GitHub token).
 
 ### Verify downloads
 
@@ -267,8 +267,9 @@ read what goes through the relay. The key leaves your hosts only in the QR code 
 - The key is stored as plain text: in `~/.config/bt-handoff/config.toml` (mode 600) on Linux, where whatever runs as
   your user can read it, and in the app's private storage on Android.
 - Your hosts' clocks have to agree within a minute, or frames between them are dropped.
-- Besides your hosts and the relay, the app talks to one server: GitHub, once a day, for the latest release (Settings →
-  Updates turns it off). GitHub sees your address and the app's version.
+- Besides your hosts and the relay, the app talks to one server: GitHub, for the latest release, when you tap
+  Settings → Updates → Version, and once a day if you turn on "Check for updates". GitHub sees your address and the
+  app's version.
 
 Report a vulnerability privately through
 [GitHub's security advisories](https://github.com/nikarh/bt-handoff/security/advisories/new); see

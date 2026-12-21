@@ -48,9 +48,9 @@ class Store(
         get() = prefs.getBoolean(USE_ROOT, false)
         set(v) = prefs.edit { putBoolean(USE_ROOT, v) }
 
-    /** Whether the app asks GitHub once a day for a newer release (service/Updater.kt). On until turned off. */
+    /** Whether the app asks GitHub once a day for a newer release (service/Updater.kt). Off until turned on. */
     var checkUpdates: Boolean
-        get() = prefs.getBoolean(CHECK_UPDATES, true)
+        get() = prefs.getBoolean(CHECK_UPDATES, false)
         set(v) = prefs.edit { putBoolean(CHECK_UPDATES, v) }
 
     /** When it last asked, in milliseconds. */
