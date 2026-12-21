@@ -37,6 +37,12 @@
         </activity>
 
         <activity
+            android:name=".ui.SettingsActivity"
+            android:exported="false"
+            android:launchMode="singleTop"
+            android:parentActivityName=".ui.MainActivity" />
+
+        <activity
             android:name=".ui.PickerActivity"
             android:excludeFromRecents="true"
             android:exported="false"

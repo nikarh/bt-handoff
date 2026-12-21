@@ -76,6 +76,12 @@ class HandoffService : Service() {
     }
 
     private fun setup() {
+        // Restarted by the system after the permissions were taken away: nothing works without them.
+        if (!permitted(this)) {
+            status.value = Status(running = false, tier = "", note = getString(R.string.status_no_permission))
+            stopSelf()
+            return
+        }
         val store = Store(this)
         val household = store.household()
         if (household == null) {
@@ -89,7 +95,11 @@ class HandoffService : Service() {
         val reg =
             Registry(
                 this,
-                onConnection = { mac, on -> agent?.onConnection(mac, on) },
+                onConnection = { mac, on ->
+                    // For the order of the device lists: whatever connected it, the app or not.
+                    if (on) store.connected(mac)
+                    agent?.onConnection(mac, on)
+                },
                 onDevicesChanged = { agent?.setDevices(devices()) },
                 onAdapter = { on ->
                     if (on) ble?.start() else ble?.stop()

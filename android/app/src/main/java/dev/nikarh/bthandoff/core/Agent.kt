@@ -31,8 +31,9 @@ data class LocalDevice(
 sealed interface Where {
     data object Here : Where
 
+    /** On another host: its name, or null until it is known. */
     data class On(
-        val host: String,
+        val host: String?,
     ) : Where
 
     /** Not connected here, and no other host has said it holds it. */
@@ -286,7 +287,7 @@ class Agent(
         scope.launch { control.refuse(mac, false) }
     }
 
-    private fun nameOf(sender: Int) = names[sender] ?: "host ${Household.idHex(sender)}"
+    private fun nameOf(sender: Int) = names[sender] ?: "another device"
 
     private fun frame(
         type: Type,
@@ -308,7 +309,7 @@ class Agent(
                     val where =
                         when {
                             d.mac in connected.value -> Where.Here
-                            holders[id] != null -> Where.On(nameOf(holders[id]!!))
+                            holders[id] != null -> Where.On(names[holders[id]!!])
                             else -> Where.Free
                         }
                     DeviceState(d, where, d.mac in moving)

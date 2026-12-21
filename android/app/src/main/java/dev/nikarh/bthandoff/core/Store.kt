@@ -12,6 +12,7 @@ class Store(
 ) {
     private val prefs = ctx.getSharedPreferences("settings", Context.MODE_PRIVATE)
     private val namePrefs = ctx.getSharedPreferences("names", Context.MODE_PRIVATE)
+    private val usagePrefs = ctx.getSharedPreferences("usage", Context.MODE_PRIVATE)
 
     /** 4 random bytes chosen on first use and kept. */
     val sender: Int
@@ -47,6 +48,16 @@ class Store(
         sender: Int,
         name: String,
     ) = namePrefs.edit { putString(Household.idHex(sender), name) }
+
+    /** How each device (by address) was used: for the order of the device lists. */
+    fun usage(): Map<String, Usage> = usagePrefs.all.mapNotNull { (k, v) -> Usage.parse(v as? String)?.let { k to it } }.toMap()
+
+    /** A device connected to this phone, through the app or not. */
+    fun connected(mac: String) {
+        val now = System.currentTimeMillis() / 1000
+        val u = Usage.parse(usagePrefs.getString(mac.uppercase(), null)) ?: Usage()
+        usagePrefs.edit { putString(mac.uppercase(), u.connected(now).format()) }
+    }
 
     private companion object {
         const val SENDER = "sender"

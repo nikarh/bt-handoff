@@ -7,5 +7,6 @@
     <string name="service_title">Bluetooth handoff</string>
     <string name="service_text">Listening for your other devices</string>
     <string name="moved">%1$s moved to %2$s</string>
+    <string name="status_no_permission">Bluetooth access isn\'t allowed</string>
     <string name="status_no_key">Set the household key in settings</string>
 </resources>

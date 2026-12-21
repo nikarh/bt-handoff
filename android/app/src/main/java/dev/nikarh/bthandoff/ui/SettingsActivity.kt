@@ -1,0 +1,554 @@
+package dev.nikarh.bthandoff.ui
+
+import android.content.ClipData
+import android.content.ClipDescription
+import android.content.ClipboardManager
+import android.content.Intent
+import android.content.pm.ApplicationInfo
+import android.os.Build
+import android.os.Bundle
+import android.os.PersistableBundle
+import androidx.activity.ComponentActivity
+import androidx.activity.compose.BackHandler
+import androidx.activity.compose.setContent
+import androidx.activity.result.contract.ActivityResultContracts
+import androidx.compose.foundation.clickable
+import androidx.compose.foundation.layout.Column
+import androidx.compose.foundation.layout.PaddingValues
+import androidx.compose.foundation.layout.Row
+import androidx.compose.foundation.layout.fillMaxSize
+import androidx.compose.foundation.layout.fillMaxWidth
+import androidx.compose.foundation.layout.padding
+import androidx.compose.foundation.layout.size
+import androidx.compose.foundation.lazy.LazyColumn
+import androidx.compose.foundation.lazy.LazyListScope
+import androidx.compose.foundation.selection.toggleable
+import androidx.compose.foundation.shape.RoundedCornerShape
+import androidx.compose.foundation.text.KeyboardOptions
+import androidx.compose.material3.AlertDialog
+import androidx.compose.material3.ButtonDefaults
+import androidx.compose.material3.ExperimentalMaterial3Api
+import androidx.compose.material3.Icon
+import androidx.compose.material3.IconButton
+import androidx.compose.material3.LargeTopAppBar
+import androidx.compose.material3.ListItem
+import androidx.compose.material3.ListItemDefaults
+import androidx.compose.material3.MaterialTheme
+import androidx.compose.material3.OutlinedTextField
+import androidx.compose.material3.Scaffold
+import androidx.compose.material3.Surface
+import androidx.compose.material3.Switch
+import androidx.compose.material3.Text
+import androidx.compose.material3.TextButton
+import androidx.compose.material3.TopAppBarDefaults
+import androidx.compose.runtime.Composable
+import androidx.compose.runtime.LaunchedEffect
+import androidx.compose.runtime.getValue
+import androidx.compose.runtime.mutableStateOf
+import androidx.compose.runtime.remember
+import androidx.compose.runtime.setValue
+import androidx.compose.ui.Modifier
+import androidx.compose.ui.focus.FocusRequester
+import androidx.compose.ui.focus.focusRequester
+import androidx.compose.ui.graphics.Color
+import androidx.compose.ui.input.nestedscroll.nestedScroll
+import androidx.compose.ui.res.painterResource
+import androidx.compose.ui.semantics.Role
+import androidx.compose.ui.text.TextRange
+import androidx.compose.ui.text.TextStyle
+import androidx.compose.ui.text.font.FontFamily
+import androidx.compose.ui.text.input.KeyboardType
+import androidx.compose.ui.text.input.PasswordVisualTransformation
+import androidx.compose.ui.text.input.TextFieldValue
+import androidx.compose.ui.text.input.VisualTransformation
+import androidx.compose.ui.text.style.TextOverflow
+import androidx.compose.ui.unit.dp
+import androidx.lifecycle.compose.collectAsStateWithLifecycle
+import dev.nikarh.bthandoff.R
+import dev.nikarh.bthandoff.core.Store
+import dev.nikarh.bthandoff.proto.Household
+import dev.nikarh.bthandoff.proto.Pairing
+import dev.nikarh.bthandoff.service.HandoffService
+
+/** Settings: this phone's name and root, the household key and its QR codes, the relay, and what runs. */
+class SettingsActivity : ComponentActivity() {
+    private var permitted by mutableStateOf(false)
+
+    /** A scanned text given by a test over adb, in debug builds only (see docs/testing.md). */
+    private var injected by mutableStateOf<String?>(null)
+
+    private val requestPermissions =
+        registerForActivityResult(ActivityResultContracts.RequestMultiplePermissions()) {
+            permitted = HandoffService.permitted(this)
+            HandoffService.start(this)
+        }
+
+    override fun onCreate(savedInstanceState: Bundle?) {
+        edgeToEdge()
+        super.onCreate(savedInstanceState)
+        val store = Store(this)
+        permitted = HandoffService.permitted(this)
+        inject(intent)
+        setContent {
+            AppTheme {
+                Settings(
+                    store = store,
+                    permitted = permitted,
+                    onGrant = { requestPermissions.launch(permissionsToAsk()) },
+                    restart = { HandoffService.start(this, restart = true) },
+                    onBack = ::finish,
+                    clipboard = getSystemService(ClipboardManager::class.java),
+                    injected = injected,
+                    consumeInjected = { injected = null },
+                )
+            }
+        }
+    }
+
+    override fun onNewIntent(intent: Intent) {
+        super.onNewIntent(intent)
+        inject(intent)
+    }
+
+    override fun onResume() {
+        super.onResume()
+        permitted = HandoffService.permitted(this)
+    }
+
+    private fun inject(intent: Intent?) {
+        if (applicationInfo.flags and ApplicationInfo.FLAG_DEBUGGABLE == 0) return
+        intent?.getStringExtra(EXTRA_SCANNED)?.let { injected = it }
+    }
+
+    private companion object {
+        const val EXTRA_SCANNED = "dev.nikarh.bthandoff.SCANNED"
+    }
+}
+
+/** What is being edited in a dialog. */
+private enum class Editing { NAME, KEY, RELAY }
+
+@OptIn(ExperimentalMaterial3Api::class)
+@Composable
+private fun Settings(
+    store: Store,
+    permitted: Boolean,
+    onGrant: () -> Unit,
+    restart: () -> Unit,
+    onBack: () -> Unit,
+    clipboard: ClipboardManager?,
+    injected: String?,
+    consumeInjected: () -> Unit,
+) {
+    val status by HandoffService.status.collectAsStateWithLifecycle()
+    var name by remember { mutableStateOf(store.name) }
+    var key by remember { mutableStateOf(store.key) }
+    var relay by remember { mutableStateOf(store.relay) }
+    var useRoot by remember { mutableStateOf(store.useRoot) }
+    var editing by remember { mutableStateOf<Editing?>(null) }
+    var scanning by remember { mutableStateOf(false) }
+    var replaceWith by remember { mutableStateOf<ByteArray?>(null) }
+    var joinSecret by remember { mutableStateOf<ByteArray?>(null) }
+    var showQr by remember { mutableStateOf(false) }
+    var info by remember { mutableStateOf<String?>(null) }
+    val keyBytes = Household.parseKey(key)
+
+    fun saveKey(k: String) {
+        store.key = k
+        key = store.key
+        restart()
+    }
+
+    fun scanned(text: String) {
+        scanning = false
+        when (val code = Pairing.parse(text)) {
+            is Pairing.Code.Key -> {
+                when {
+                    keyBytes == null -> {
+                        saveKey(Household.formatKey(code.key))
+                        info = "Key saved: this phone is in the household now"
+                    }
+
+                    keyBytes.contentEquals(code.key) -> {
+                        info = "This phone already has that key"
+                    }
+
+                    else -> {
+                        replaceWith = code.key
+                    }
+                }
+            }
+
+            is Pairing.Code.Join -> {
+                if (keyBytes == null) {
+                    info = "Scan or set the household key first: there's nothing to hand over yet"
+                } else {
+                    joinSecret = code.secret
+                }
+            }
+
+            null -> {
+                info = "Not a BT handoff code"
+            }
+        }
+    }
+
+    LaunchedEffect(injected) {
+        injected?.let {
+            consumeInjected()
+            scanned(it)
+        }
+    }
+
+    if (scanning) {
+        BackHandler { scanning = false }
+        ScanScreen(found = ::scanned, cancel = { scanning = false })
+        return
+    }
+
+    when (editing) {
+        Editing.NAME -> {
+            TextDialog(
+                title = "This phone's name",
+                initial = name,
+                help = "Shown on your other devices",
+                check = { if (it.isBlank()) "A name can't be empty" else null },
+                close = { editing = null },
+                save = {
+                    store.name = it
+                    name = store.name
+                    // Every host hears the new name at once; nothing else changes, so the service keeps running.
+                    HandoffService.agent.value?.setName(name)
+                },
+            )
+        }
+
+        Editing.KEY -> {
+            KeyDialog(key, clipboard, close = { editing = null }, save = ::saveKey)
+        }
+
+        Editing.RELAY -> {
+            TextDialog(
+                title = "Relay",
+                initial = relay,
+                help = "An ntfy server, such as https://ntfy.sh. Empty: off.",
+                check = { if (it.isEmpty() || it.startsWith("https://") || it.startsWith("http://")) null else "Starts with https://" },
+                keyboard = KeyboardType.Uri,
+                close = { editing = null },
+                save = {
+                    store.relay = it
+                    relay = store.relay
+                    restart()
+                },
+            )
+        }
+
+        null -> {}
+    }
+    replaceWith?.let { k ->
+        AlertDialog(
+            onDismissRequest = { replaceWith = null },
+            icon = { Icon(painterResource(R.drawable.ic_key), contentDescription = null) },
+            title = { Text("Replace the household key?") },
+            text = {
+                Text(
+                    "This phone has a different key. With the new one it joins the household that code is from, and leaves the one it is in now.",
+                )
+            },
+            confirmButton = {
+                TextButton(onClick = {
+                    replaceWith = null
+                    saveKey(Household.formatKey(k))
+                    info = "Key saved: this phone is in the household now"
+                }) { Text("Replace") }
+            },
+            dismissButton = { TextButton(onClick = { replaceWith = null }) { Text("Keep") } },
+        )
+    }
+    joinSecret?.let { secret ->
+        if (keyBytes != null) JoinDialog(keyBytes, secret, close = { joinSecret = null })
+    }
+    if (showQr && keyBytes != null) KeyQrDialog(Pairing.keyCode(keyBytes), close = { showQr = false })
+    info?.let { msg ->
+        AlertDialog(
+            onDismissRequest = { info = null },
+            text = { Text(msg) },
+            confirmButton = { TextButton(onClick = { info = null }) { Text("OK") } },
+        )
+    }
+
+    val scroll = TopAppBarDefaults.exitUntilCollapsedScrollBehavior()
+    Scaffold(
+        modifier = Modifier.nestedScroll(scroll.nestedScrollConnection),
+        topBar = {
+            LargeTopAppBar(
+                title = { Text("Settings") },
+                navigationIcon = {
+                    IconButton(onClick = onBack) {
+                        Icon(painterResource(R.drawable.ic_arrow_back), contentDescription = "Back")
+                    }
+                },
+                scrollBehavior = scroll,
+            )
+        },
+    ) { padding ->
+        LazyColumn(
+            Modifier.fillMaxSize(),
+            contentPadding = PaddingValues(top = padding.calculateTopPadding(), bottom = padding.calculateBottomPadding() + 24.dp),
+        ) {
+            group("This phone") {
+                Item(R.drawable.ic_smartphone, "Name", name, onClick = { editing = Editing.NAME })
+                SwitchItem(
+                    R.drawable.ic_shield,
+                    "Use root",
+                    "Moves gamepads and keyboards too, and keeps a device from coming back by itself. Asks for root access (su).",
+                    checked = useRoot,
+                    onChange = {
+                        useRoot = it
+                        store.useRoot = it
+                        restart()
+                    },
+                )
+            }
+            group("Household") {
+                Item(
+                    R.drawable.ic_key,
+                    "Household key",
+                    // A secret: never shown, only whether there is one. Copy and Paste in its dialog carry it.
+                    if (key.isEmpty()) "Not set" else MASKED,
+                    onClick = { editing = Editing.KEY },
+                )
+                Item(
+                    R.drawable.ic_qr_scan,
+                    "Scan a code",
+                    "Join a household, or add a computer that shows a code to yours",
+                    onClick = { scanning = true },
+                )
+                Item(
+                    R.drawable.ic_qr_code,
+                    "Show the key as a code",
+                    if (keyBytes != null) "For a new phone to scan" else "Set the key first",
+                    enabled = keyBytes != null,
+                    onClick = { showQr = true },
+                )
+            }
+            group("Network") {
+                Item(
+                    R.drawable.ic_cloud,
+                    "Relay",
+                    relay.ifEmpty { "Off: the local network and Bluetooth only" },
+                    onClick = { editing = Editing.RELAY },
+                )
+            }
+            group("Status") {
+                Item(
+                    R.drawable.ic_bluetooth,
+                    "Bluetooth",
+                    when {
+                        !permitted -> "Not allowed: tap to allow"
+                        status.bluetooth -> "On"
+                        else -> "Off"
+                    },
+                    onClick = if (permitted) null else onGrant,
+                )
+                Item(
+                    R.drawable.ic_power,
+                    "Service",
+                    when {
+                        !status.running -> status.note.ifEmpty { "Not running" }
+                        status.tier == "root" -> "Running, with root: every device"
+                        useRoot -> "Running without root, refused or not there: headphones and speakers"
+                        else -> "Running: headphones and speakers"
+                    },
+                )
+                Item(R.drawable.ic_tag, "This phone's id", Household.idHex(store.sender), monospace = true)
+            }
+        }
+    }
+}
+
+private const val MASKED = "••••••••••••••••"
+
+/** A titled group of settings on a rounded surface, with the screen's 16 dp margins. */
+private fun LazyListScope.group(
+    title: String,
+    content: @Composable () -> Unit,
+) {
+    item(key = title) {
+        Column(Modifier.padding(horizontal = 16.dp)) {
+            Text(
+                title,
+                style = MaterialTheme.typography.titleSmall,
+                color = MaterialTheme.colorScheme.primary,
+                modifier = Modifier.padding(start = 16.dp, top = 24.dp, bottom = 8.dp),
+            )
+            Surface(
+                shape = RoundedCornerShape(24.dp),
+                color = MaterialTheme.colorScheme.surfaceContainer,
+                modifier = Modifier.fillMaxWidth(),
+            ) { Column(Modifier.padding(vertical = 4.dp)) { content() } }
+        }
+    }
+}
+
+@Composable
+private fun Item(
+    icon: Int,
+    title: String,
+    summary: String,
+    enabled: Boolean = true,
+    monospace: Boolean = false,
+    onClick: (() -> Unit)? = null,
+) {
+    val alpha = if (enabled) 1f else 0.38f
+    ListItem(
+        headlineContent = { Text(title, color = MaterialTheme.colorScheme.onSurface.copy(alpha = alpha)) },
+        supportingContent = {
+            Text(
+                summary,
+                maxLines = 3,
+                overflow = TextOverflow.Ellipsis,
+                color = MaterialTheme.colorScheme.onSurfaceVariant.copy(alpha = alpha),
+                fontFamily = if (monospace) FontFamily.Monospace else null,
+            )
+        },
+        leadingContent = {
+            Icon(painterResource(icon), contentDescription = null, tint = MaterialTheme.colorScheme.onSurfaceVariant.copy(alpha = alpha))
+        },
+        colors = ListItemDefaults.colors(containerColor = Color.Transparent),
+        modifier = if (onClick != null) Modifier.clickable(enabled = enabled, onClick = onClick) else Modifier,
+    )
+}
+
+@Composable
+private fun SwitchItem(
+    icon: Int,
+    title: String,
+    summary: String,
+    checked: Boolean,
+    onChange: (Boolean) -> Unit,
+) {
+    ListItem(
+        headlineContent = { Text(title) },
+        supportingContent = { Text(summary) },
+        leadingContent = { Icon(painterResource(icon), contentDescription = null) },
+        trailingContent = { Switch(checked = checked, onCheckedChange = null) },
+        colors = ListItemDefaults.colors(containerColor = Color.Transparent),
+        modifier = Modifier.toggleable(value = checked, role = Role.Switch, onValueChange = onChange),
+    )
+}
+
+/** Edits one text value. The help line is always there and turns into the error, so the dialog keeps its size. */
+@Composable
+private fun TextDialog(
+    title: String,
+    initial: String,
+    help: String,
+    check: (String) -> String?,
+    close: () -> Unit,
+    save: (String) -> Unit,
+    keyboard: KeyboardType = KeyboardType.Text,
+) {
+    var value by remember { mutableStateOf(TextFieldValue(initial, TextRange(0, initial.length))) }
+    val text = value.text.trim()
+    val error = check(text)
+    val focus = remember { FocusRequester() }
+    LaunchedEffect(Unit) { focus.requestFocus() }
+    AlertDialog(
+        onDismissRequest = close,
+        title = { Text(title) },
+        text = {
+            OutlinedTextField(
+                value = value,
+                onValueChange = { value = it },
+                singleLine = true,
+                isError = error != null && text.isNotEmpty(),
+                // Two lines whichever it shows, so the dialog keeps its size.
+                supportingText = { Text(error?.takeIf { text.isNotEmpty() } ?: help, minLines = 2, maxLines = 2) },
+                keyboardOptions = KeyboardOptions(keyboardType = keyboard),
+                modifier = Modifier.fillMaxWidth().focusRequester(focus),
+            )
+        },
+        confirmButton = {
+            TextButton(onClick = {
+                save(text)
+                close()
+            }, enabled = error == null && text != initial) { Text("Save") }
+        },
+        dismissButton = { TextButton(onClick = close) { Text("Cancel") } },
+    )
+}
+
+/** Edits the household key: masked, with Paste, Copy and (when empty) Generate. */
+@Composable
+private fun KeyDialog(
+    initial: String,
+    clipboard: ClipboardManager?,
+    close: () -> Unit,
+    save: (String) -> Unit,
+) {
+    var key by remember { mutableStateOf(initial) }
+    val valid = key.isEmpty() || Household.parseKey(key) != null
+    AlertDialog(
+        onDismissRequest = close,
+        icon = { Icon(painterResource(R.drawable.ic_key), contentDescription = null) },
+        title = { Text("Household key") },
+        text = {
+            Column {
+                OutlinedTextField(
+                    value = key,
+                    onValueChange = { key = it.trim() },
+                    singleLine = true,
+                    isError = !valid,
+                    supportingText = {
+                        Text(if (valid) "The same on all your devices. Keep it secret." else "Not a valid key", minLines = 2, maxLines = 2)
+                    },
+                    textStyle = TextStyle(fontFamily = FontFamily.Monospace),
+                    visualTransformation = if (key.isEmpty()) VisualTransformation.None else PasswordVisualTransformation(),
+                    keyboardOptions = KeyboardOptions(keyboardType = KeyboardType.Password),
+                    trailingIcon = {
+                        IconButton(onClick = {
+                            clipboard
+                                ?.primaryClip
+                                ?.getItemAt(0)
+                                ?.text
+                                ?.let { key = it.toString().trim() }
+                        }) { Icon(painterResource(R.drawable.ic_paste), contentDescription = "Paste") }
+                    },
+                    modifier = Modifier.fillMaxWidth(),
+                )
+                Row {
+                    TextButton(onClick = { clipboard?.setPrimaryClip(secretClip(key)) }, enabled = key.isNotEmpty()) {
+                        Icon(
+                            painterResource(R.drawable.ic_copy),
+                            contentDescription = null,
+                            modifier = Modifier.padding(end = 8.dp).size(ButtonDefaults.IconSize),
+                        )
+                        Text("Copy")
+                    }
+                    TextButton(onClick = { key = Household.generateKey() }, enabled = key.isEmpty()) { Text("Generate") }
+                }
+            }
+        },
+        confirmButton = {
+            TextButton(onClick = {
+                save(key)
+                close()
+            }, enabled = valid && key != initial) { Text("Save") }
+        },
+        dismissButton = { TextButton(onClick = close) { Text("Cancel") } },
+    )
+}
+
+/** A clip the system doesn't preview, as it is a secret. */
+private fun secretClip(key: String): ClipData =
+    ClipData.newPlainText("Household key", key).apply {
+        description.extras =
+            PersistableBundle().apply {
+                if (Build.VERSION.SDK_INT >= Build.VERSION_CODES.TIRAMISU) {
+                    putBoolean(ClipDescription.EXTRA_IS_SENSITIVE, true)
+                } else {
+                    putBoolean("android.content.extra.IS_SENSITIVE", true)
+                }
+            }
+    }
