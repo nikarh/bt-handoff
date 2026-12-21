@@ -123,13 +123,13 @@ fun DeviceRow(
     horizontalPadding: Dp = 16.dp,
 ) {
     val here = d.where == Where.Here
-    // Always a line, empty for a free device, so the row is the same in every state.
+    // Always a line, so the row is the same in every state and the name never moves.
     val status =
         when {
             d.moving -> "Moving here…"
             here -> "Connected"
             d.where is Where.On -> "On ${d.where.host ?: "another device"}"
-            else -> ""
+            else -> "Not connected"
         }
     val colors = MaterialTheme.colorScheme
     val circle by animateColorAsState(if (here) colors.primaryContainer else colors.surfaceContainerHighest, label = "circle")

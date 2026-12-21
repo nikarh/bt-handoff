@@ -89,7 +89,8 @@ A frame is sent on every transport at once; whichever arrives first counts.
 without a claim, the host sends RELEASED. On WHERE for a device it holds (or for all), it replies HELD.
 
 **Taking (on the host where the user asks).** Send CLAIM. If another host is known to hold the device, wait for its
-RELEASED, at most 3 s; otherwise go on at once. Connect the device, retrying up to 4 times, 2 s apart (the other host
+RELEASED, at most 3 s; otherwise at most 1 s (a host not heard from may still answer, or the claim may need the
+relay). Connect the device, retrying up to 4 times, 2 s apart (the other host
 may still be letting go). On success send HELD.
 
 **Giving away (on the host that holds it).** On CLAIM for a device it holds, from another host: disconnect the
