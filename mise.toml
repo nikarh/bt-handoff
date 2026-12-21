@@ -1,0 +1,24 @@
+# Development tools and tasks.
+[tools]
+java = "temurin-21.0.12+8.0.LTS"
+gradle = "9.8.1"
+"http:android-cmdline-tools" = { version = "16111833", url = "https://dl.google.com/android/repository/commandlinetools-linux-{{version}}_latest.zip", bin_path = "cmdline-tools/bin" }
+
+[env]
+ANDROID_HOME = "{{config_root}}/.android-sdk"
+ANDROID_SDK_ROOT = "{{config_root}}/.android-sdk"
+
+[tasks."android:sdk"]
+description = "Install the pinned Android SDK packages into .android-sdk"
+run = """
+yes | sdkmanager --sdk_root="$ANDROID_HOME" --licenses > /dev/null
+sdkmanager --sdk_root="$ANDROID_HOME" "platforms;android-37.2" "build-tools;37.0.0" "platform-tools"
+"""
+
+[tasks."android:emulator-sdk"]
+description = "Install the Android emulator and a system image without Google services"
+run = 'yes | sdkmanager --sdk_root="$ANDROID_HOME" "emulator" "system-images;android-35;default;x86_64"'
+
+[tasks."probe:android"]
+description = "Build the Android feasibility probe (probe/android/out: probe.jar for app_process, probe.apk)"
+run = "probe/android/build.sh"
