@@ -5,6 +5,7 @@ mod bluez;
 mod config;
 mod ipc;
 mod net;
+mod pairing;
 mod protocol;
 
 use std::io::Write as _;
@@ -20,6 +21,8 @@ Usage:
   bt-handoff daemon              run the agent (a systemd user service)
   bt-handoff init [--key KEY]    write the configuration: a new household key, or join one
   bt-handoff key                 print the household key, to give to another host
+  bt-handoff pair                show the household key as a QR code, for a phone to scan
+  bt-handoff join                show a join code; a phone of the household scans it and hands the key over
   bt-handoff list                where each paired audio and input device is
   bt-handoff take DEVICE         move a device here (address, name, or part of the name)
   bt-handoff menu                pick a device to move here (rofi)
@@ -51,6 +54,8 @@ fn main() -> ExitCode {
         "daemon" => rt.block_on(daemon()),
         "init" => init(args.opt_value_from_str::<_, String>("--key").ok().flatten().as_deref()),
         "key" => key(),
+        "pair" => pair(),
+        "join" => rt.block_on(join()),
         "list" => rt.block_on(list()),
         "take" => match args.free_from_str::<String>() {
             Ok(device) => rt.block_on(take(&device)),
@@ -79,6 +84,11 @@ fn init(key: Option<&str>) -> Result<(), String> {
 }
 
 fn key() -> Result<(), String> {
+    out(&read_key()?);
+    Ok(())
+}
+
+fn read_key() -> Result<String, String> {
     let path = config::config_path();
     let text = std::fs::read_to_string(&path).map_err(|e| format!("{}: {e}", path.display()))?;
     let value: toml::Table = toml::from_str(&text).map_err(|e| e.to_string())?;
@@ -87,7 +97,39 @@ fn key() -> Result<(), String> {
         (_, Some(toml::Value::String(f))) => std::fs::read_to_string(f).map_err(|e| format!("{f}: {e}"))?,
         _ => return Err(format!("{}: no key", path.display())),
     };
-    out(key.trim());
+    Ok(key.trim().to_owned())
+}
+
+fn pair() -> Result<(), String> {
+    let key = read_key()?;
+    out(&pairing::render_qr(&pairing::key_qr_text(&key))?);
+    out("Scan it in BT handoff on the phone (Settings → Scan QR). It holds the household key: don't share it.");
+    Ok(())
+}
+
+async fn join() -> Result<(), String> {
+    let path = config::config_path();
+    if path.exists() {
+        return Err(format!(
+            "{} exists: this host already has a household key (`bt-handoff pair` shows it)",
+            path.display()
+        ));
+    }
+    let mut secret = [0u8; 32];
+    getrandom::fill(&mut secret).map_err(|e| format!("random: {e}"))?;
+    out(&pairing::render_qr(&pairing::join_qr_text(&secret))?);
+    out("Scan it in BT handoff on a phone of the household (Settings → Scan QR), near this computer. Waiting…");
+    let key = pairing::receive_key(secret, Duration::from_secs(600)).await?;
+    config::Config::init(&path, Some(&protocol::to_text(&key))).map_err(|e| e.to_string())?;
+    out(&format!("Joined: wrote {}", path.display()));
+    let enabled = std::process::Command::new("systemctl")
+        .args(["--user", "--quiet", "is-enabled", "bt-handoff.service"])
+        .status()
+        .is_ok_and(|s| s.success());
+    if enabled {
+        let _ = std::process::Command::new("systemctl").args(["--user", "restart", "bt-handoff.service"]).status();
+        out("Restarted the bt-handoff service.");
+    }
     Ok(())
 }
 

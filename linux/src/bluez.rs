@@ -57,8 +57,16 @@ pub enum Event {
 
 static ADVERTS: AtomicU64 = AtomicU64::new(0);
 
-struct Advertisement {
-    data: Vec<u8>,
+/// A BLE advertisement served to `BlueZ`: a broadcast with our manufacturer data, or a connectable one with service
+/// data (pairing).
+pub struct Advertisement {
+    pub connectable: bool,
+    pub manufacturer: Option<Vec<u8>>,
+    pub service_data: Option<(String, Vec<u8>)>,
+}
+
+fn variant_bytes(b: &[u8]) -> Option<OwnedVariant> {
+    OwnedVariant::try_from(Variant::from(b.to_vec())).ok()
 }
 
 #[zbus::interface(name = "org.bluez.LEAdvertisement1")]
@@ -68,16 +76,17 @@ impl Advertisement {
 
     #[zbus(property, name = "Type")]
     fn kind(&self) -> String {
-        "broadcast".to_owned()
+        if self.connectable { "peripheral" } else { "broadcast" }.to_owned()
     }
 
     #[zbus(property)]
     fn manufacturer_data(&self) -> HashMap<u16, OwnedVariant> {
-        let mut m = HashMap::new();
-        if let Ok(v) = OwnedVariant::try_from(Variant::from(self.data.clone())) {
-            m.insert(COMPANY, v);
-        }
-        m
+        self.manufacturer.iter().filter_map(|d| Some((COMPANY, variant_bytes(d)?))).collect()
+    }
+
+    #[zbus(property)]
+    fn service_data(&self) -> HashMap<String, OwnedVariant> {
+        self.service_data.iter().filter_map(|(u, d)| Some((u.clone(), variant_bytes(d)?))).collect()
     }
 }
 
@@ -149,11 +158,14 @@ impl Bluez {
         Ok(())
     }
 
-    /// Sends `data` as a non-connectable BLE advertisement for `secs` seconds.
-    pub async fn advertise(&self, adapter: &str, data: Vec<u8>, secs: u64) -> zbus::Result<()> {
+    pub fn connection(&self) -> &Connection {
+        &self.conn
+    }
+
+    /// Serves and registers an advertisement; it stays until `stop_advert`.
+    pub async fn start_advert(&self, adapter: &str, ad: Advertisement) -> zbus::Result<String> {
         let path = format!("/dev/nikarh/bthandoff/adv{}", ADVERTS.fetch_add(1, Ordering::Relaxed));
-        let objects = self.conn.object_server();
-        objects.at(path.as_str(), Advertisement { data }).await?;
+        self.conn.object_server().at(path.as_str(), ad).await?;
         let path_obj = zbus::ObjectPath::try_from(path.as_str())?;
         let registered = self
             .conn
@@ -165,8 +177,15 @@ impl Bluez {
                 &(&path_obj, HashMap::<&str, Variant<'_>>::new()),
             )
             .await;
-        if registered.is_ok() {
-            tokio::time::sleep(Duration::from_secs(secs)).await;
+        if let Err(e) = registered {
+            let _ = self.conn.object_server().remove::<Advertisement, _>(path.as_str()).await;
+            return Err(e);
+        }
+        Ok(path)
+    }
+
+    pub async fn stop_advert(&self, adapter: &str, path: &str) {
+        if let Ok(path_obj) = zbus::ObjectPath::try_from(path) {
             let _ = self
                 .conn
                 .call_method(
@@ -178,8 +197,40 @@ impl Bluez {
                 )
                 .await;
         }
-        let _ = objects.remove::<Advertisement, _>(path.as_str()).await;
-        registered.map(|_| ())
+        let _ = self.conn.object_server().remove::<Advertisement, _>(path).await;
+    }
+
+    /// Sends `data` as a non-connectable BLE advertisement for `secs` seconds.
+    pub async fn advertise(&self, adapter: &str, data: Vec<u8>, secs: u64) -> zbus::Result<()> {
+        let ad = Advertisement { connectable: false, manufacturer: Some(data), service_data: None };
+        let path = self.start_advert(adapter, ad).await?;
+        tokio::time::sleep(Duration::from_secs(secs)).await;
+        self.stop_advert(adapter, &path).await;
+        Ok(())
+    }
+
+    /// Registers a GATT application whose object tree (with an object manager) is served at `root`.
+    pub async fn register_gatt(&self, adapter: &str, root: &str) -> zbus::Result<()> {
+        let root = zbus::ObjectPath::try_from(root)?;
+        self.conn
+            .call_method(
+                Some(BLUEZ),
+                adapter,
+                Some("org.bluez.GattManager1"),
+                "RegisterApplication",
+                &(&root, HashMap::<&str, Variant<'_>>::new()),
+            )
+            .await
+            .map(|_| ())
+    }
+
+    pub async fn unregister_gatt(&self, adapter: &str, root: &str) {
+        if let Ok(root) = zbus::ObjectPath::try_from(root) {
+            let _ = self
+                .conn
+                .call_method(Some(BLUEZ), adapter, Some("org.bluez.GattManager1"), "UnregisterApplication", &(&root,))
+                .await;
+        }
     }
 
     /// Follows devices connecting and disconnecting, and BLE advertisements with our company id.

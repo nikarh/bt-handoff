@@ -31,8 +31,11 @@ No root: BlueZ lets the session user do everything needed over D-Bus.
 ```sh
 mise run linux:install        # builds, installs ~/.local/bin/bt-handoff, enables the systemd user service
 bt-handoff init               # first host: writes ~/.config/bt-handoff/config.toml with a new key
-bt-handoff init --key KEY     # other hosts: join with the key from `bt-handoff key`
+bt-handoff join               # or join: shows a QR code; scan it with the app on a phone that has the key
+bt-handoff pair               # shows this household's key as a QR code, for a new phone to scan
 ```
+
+See [docs/pairing.md](docs/pairing.md) for how a QR code carries the key.
 
 ```sh
 bt-handoff list               # each paired audio and input device: here, on <host>, or not connected
