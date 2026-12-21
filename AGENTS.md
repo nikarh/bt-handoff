@@ -14,8 +14,13 @@ Feasibility findings are in `docs/feasibility.md`; the probe that produced them 
 
 - `examples/quickshell/` is a standalone copy of the Bluetooth panel in nikarh's dotfiles (bar-panels), without the
   dotfiles' codec switching and theme plumbing. A change to how the panel uses bt-handoff goes into both.
-- `demo/record.sh` records the README's animation in a Linux VM and an Android emulator (simulated Bluetooth on both:
-  `demo/guest/bluez.py`, the app's `bt/Simulated.kt`, debug builds only). Record again after a visible change to the
-  panel, the app's device list or the notifications, then copy `demo/out/*.webp` into `docs/media/`.
+- `demo/record.sh [scene]...` records the README's animations (`handoff`, `app`) in a Linux VM and an Android
+  emulator (simulated Bluetooth on both: `demo/guest/bluez.py`, the app's `bt/Simulated.kt`, debug builds only).
+  Record again after a visible change to the panel, the app's device list, picker, settings or notifications, then
+  copy `demo/out/*.webp` into `docs/media/`. The emulator is the Google Play image (`mise run android:emulator-sdk`), a
+  user build: its AVD and adb key live in the podman volume `bt-handoff-demo-cache`; delete `avd/pixel.*` there to
+  start it afresh. Taps on the phone go to fixed places (`guest/main.py`); after a layout change, run the scene once
+  with `tap <text>` and take the places host.py prints. `demo/container.sh setup` leaves the phone running without
+  recording, for working on a scene.
 
 Use conventional commits.

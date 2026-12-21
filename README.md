@@ -6,14 +6,14 @@ reconnecting on its own, without you touching that host.
 
 Nothing moves by itself: a device moves only when you ask for it on the host that takes it.
 
-<img src="docs/media/handoff.webp" width="900" alt="A phone and a laptop side by side. The headphones play on the phone; on the laptop, Connect in the Quickshell Bluetooth panel takes them: the phone lets go, the laptop connects and shows a notification. Then a tap on the phone brings them back, and the laptop says they moved to the phone.">
+<img src="docs/media/handoff.webp" width="900" alt="A phone and a laptop side by side. The headphones play on the phone. On the laptop, a click on the Bluetooth icon in Waybar opens the Quickshell Bluetooth panel, and Connect takes them: the phone lets go, the laptop connects and shows a notification. On the phone, the notifications pulled down show that the headphones moved to the laptop; a tap on BT handoff's notification opens its picker, and a tap on the headphones brings them back, which the laptop's notification confirms.">
 
-<sub>Recorded with [demo/](demo/): a Linux VM and an Android emulator on one virtual network. Neither has a Bluetooth
-radio, so both simulate the same paired devices; the daemon, the app, the panel and the notifications are the real
-ones.</sub>
+<sub>Recorded with [demo/](demo/): a Linux VM (sway, Waybar) and an Android emulator on one virtual network. Neither
+has a Bluetooth radio, so both simulate the same paired devices; the daemon, the app, the panel and the notifications
+are the real ones.</sub>
 
 - [How it works](#how-it-works)
-- [Install](#install): [Linux](#linux), [Android](#android), [verify downloads](#verify-downloads)
+- [Install](#install): [Linux](#linux), [Android](#android), [Obtainium](#obtainium-and-obtainx), [verify downloads](#verify-downloads)
 - [How hosts talk to each other](#how-hosts-talk-to-each-other): [the relay](#the-relay), [UDP port 47417 and your firewall](#udp-port-47417-and-your-firewall)
 - [Security](#security)
 - [Quickshell](#quickshell)
@@ -63,7 +63,7 @@ bt-handoff pair               # shows the key as a QR code, for a phone to scan
 On every other computer, a phone that is already in the household hands the key over:
 
 ```sh
-bt-handoff join               # shows a join code: scan it in the app (Settings → Add a host → Scan a code)
+bt-handoff join               # shows a join code: scan it in the app (Settings → Scan a code)
 ```
 
 Day to day:
@@ -94,12 +94,45 @@ A device that moves here or away shows a desktop notification (`notify-send`).
 ### Android
 
 Install `bt-handoff.apk` from the [latest release](https://github.com/nikarh/bt-handoff/releases/latest) (Android 12
-or newer). Open it, allow Bluetooth and notifications, then in Settings either scan the QR code that
-`bt-handoff pair` shows, or generate a new key there and show it to your other hosts.
+or newer), or through [Obtainium](#obtainium-and-obtainx). Open it, allow Bluetooth and notifications, then in
+Settings either scan the QR code that `bt-handoff pair` shows, or generate a new key there and show it to your other
+hosts.
+
+<img src="docs/media/app.webp" width="420" alt="The app on a phone: the list of devices, WH-1000XM5 connected, JBL Flip 6 on the laptop, Pixel Buds Pro 2 not connected. A tap on JBL Flip 6 moves it here. Then the settings: this phone's name and root, the household key, the relay, updates; and the household key as a QR code for a new phone to scan.">
 
 The main screen lists the devices this phone can move, connected first and then by how often you use them, each
-saying where it is. Tap one to move it here. A quick settings tile, Handoff, opens the same list over whatever you
-are doing.
+saying where it is. Tap one to move it here. The app's notification, and a quick settings tile, Handoff, open the
+same list over whatever you are doing.
+
+The app runs as a foreground service with that notification, which Android doesn't stop. Some phones (OnePlus,
+Xiaomi, Samsung and others; see [dontkillmyapp.com](https://dontkillmyapp.com)) stop background apps anyway unless
+they are exempt from battery optimization: Settings → Status → Battery says which it is, and a tap asks for the
+exemption.
+
+Once a day the app asks GitHub for the latest release and shows a notification when there is a newer one;
+Settings → Updates → Version installs it. The APK is downloaded and installed only if it is this app, signed with the
+same certificate, and newer; the first time, Android asks you to allow installing apps from BT handoff. Turn the check
+off in Settings → Updates if you update another way.
+
+### Obtainium and ObtainX
+
+[Obtainium](https://github.com/ImranR98/Obtainium) and its fork [ObtainX](https://github.com/bikram-agarwal/ObtainX)
+install apps from their GitHub releases and keep them up to date. Add BT handoff by its repository's address: tap Add
+App and paste
+
+```
+https://github.com/nikarh/bt-handoff
+```
+
+With Obtainium installed, the badge (on the phone) or the QR code (from a computer) opens that screen filled in:
+
+<a href="https://apps.obtainium.imranr.dev/redirect?r=obtainium://add/https://github.com/nikarh/bt-handoff"><img src="docs/media/badge_obtainium.png" height="48" alt="Get it on Obtainium"></a>
+<img src="docs/media/obtainium-qr.png" width="120" alt="A QR code of the same link">
+
+Both follow releases only, never the `latest` pre-release that every commit to main updates, unless you turn on
+"Include prereleases". Android itself refuses an update signed with another certificate, so check the first install
+(below). ObtainX can also check each release's [provenance attestation](#verify-downloads): set GitHub Build
+Verification to Enforce (it needs a GitHub token). If you update this way, turn the app's own check off.
 
 ### Verify downloads
 
@@ -215,6 +248,8 @@ read what goes through the relay. The key leaves your hosts only in the QR code 
 - **Pairing.** The key's QR code is the key itself: whoever scans it is in. A join code holds only a one-time secret;
   the phone that scans it sends the key over Bluetooth LE encrypted with a stream derived from that secret and
   tagged, and the new host takes it only if the tag matches.
+- **Updates.** The app installs an update only when asked, and only an APK of this app, signed with the same
+  certificate and of a later version; Android checks the certificate again.
 - **Least privilege.** On Linux it runs as your user and talks to BlueZ over D-Bus, without root. On Android it is
   an ordinary app; root only if you turn it on. The app's data is left out of Android backups.
 - **Memory safety.** The daemon is Rust with `unsafe_code = "deny"`, the app is Kotlin. Frame parsing has a test
@@ -232,6 +267,8 @@ read what goes through the relay. The key leaves your hosts only in the QR code 
 - The key is stored as plain text: in `~/.config/bt-handoff/config.toml` (mode 600) on Linux, where whatever runs as
   your user can read it, and in the app's private storage on Android.
 - Your hosts' clocks have to agree within a minute, or frames between them are dropped.
+- Besides your hosts and the relay, the app talks to one server: GitHub, once a day, for the latest release (Settings →
+  Updates turns it off). GitHub sees your address and the app's version.
 
 Report a vulnerability privately through
 [GitHub's security advisories](https://github.com/nikarh/bt-handoff/security/advisories/new); see
@@ -248,6 +285,14 @@ any shell or bar that runs commands.
 ```sh
 quickshell -p examples/quickshell                              # start it
 quickshell -p examples/quickshell ipc call bluetooth toggle    # open or close it: bind this to a key or a bar icon
+```
+
+In the animation, Waybar's Bluetooth icon opens it:
+
+```jsonc
+"bluetooth": {
+  "on-click": "quickshell -p /path/to/examples/quickshell ipc call bluetooth toggle"
+}
 ```
 
 It needs a Nerd Font for its icons. Take what you like into your own shell.
