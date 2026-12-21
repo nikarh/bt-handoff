@@ -106,7 +106,8 @@ class HandoffService : Service() {
         val relayT = store.relay.takeIf { it.isNotEmpty() }?.let { Relay(it, household.topic, deliver) }
         relay = relayT
         s.launch {
-            val r = RootControl.start(this@HandoffService)
+            // su only when the user turned root on: it may show a Superuser prompt.
+            val r = if (store.useRoot) RootControl.start(this@HandoffService) else null
             root = r
             val control = r ?: OrdinaryControl(reg)
             val a =

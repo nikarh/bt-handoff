@@ -34,6 +34,11 @@ class Store(
         get() = prefs.getString(RELAY, "")!!
         set(v) = prefs.edit { putString(RELAY, v.trim().trimEnd('/')) }
 
+    /** Whether the app may run su for the root helper. Off until the user turns it on. */
+    var useRoot: Boolean
+        get() = prefs.getBoolean(USE_ROOT, false)
+        set(v) = prefs.edit { putBoolean(USE_ROOT, v) }
+
     fun household(): Household? = Household.parseKey(key)?.let(::Household)
 
     fun names(): Map<Int, String> = namePrefs.all.mapNotNull { (k, v) -> k.toLongOrNull(16)?.toInt()?.let { it to v.toString() } }.toMap()
@@ -48,5 +53,6 @@ class Store(
         const val NAME = "name"
         const val KEY = "key"
         const val RELAY = "relay"
+        const val USE_ROOT = "use_root"
     }
 }
