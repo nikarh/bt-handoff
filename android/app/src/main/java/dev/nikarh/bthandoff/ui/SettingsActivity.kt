@@ -169,6 +169,7 @@ private fun Settings(
     var key by remember { mutableStateOf(store.key) }
     var relay by remember { mutableStateOf(store.relay) }
     var useRoot by remember { mutableStateOf(store.useRoot) }
+    var startAtBoot by remember { mutableStateOf(store.startAtBoot) }
     var relayAlways by remember { mutableStateOf(store.relayAlways) }
     var editing by remember { mutableStateOf<Editing?>(null) }
     var scanning by remember { mutableStateOf(false) }
@@ -350,6 +351,16 @@ private fun Settings(
                         useRoot = it
                         store.useRoot = it
                         restart()
+                    },
+                )
+                SwitchItem(
+                    R.drawable.ic_restart,
+                    "Start by itself",
+                    "After the phone restarts or the app is updated. Otherwise when you open it",
+                    checked = startAtBoot,
+                    onChange = {
+                        startAtBoot = it
+                        store.startAtBoot = it
                     },
                 )
             }

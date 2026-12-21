@@ -111,7 +111,9 @@ The main screen lists the devices this phone can move, connected first and then 
 saying where it is. Tap one to move it here. The app's notification, and a quick settings tile, Handoff, open the
 same list over whatever you are doing.
 
-The app runs as a foreground service with that notification, which Android doesn't stop. Some phones (OnePlus,
+The app runs as a foreground service with that notification, which Android doesn't stop. It starts by itself
+after the phone restarts or the app is updated; Settings → This phone → Start by itself turns that off, and then it
+starts when you open the app. Some phones (OnePlus,
 Xiaomi, Samsung and others; see [dontkillmyapp.com](https://dontkillmyapp.com)) stop background apps anyway unless
 they are exempt from battery optimization: Settings → Status → Battery says which it is, and a tap asks for the
 exemption.
