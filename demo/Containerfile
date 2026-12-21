@@ -1,0 +1,25 @@
+# The recordings of the README: a Linux VM (sway, Quickshell, the bt-handoff daemon) and an Android emulator side by
+# side. The image is also the VM's disk
+FROM docker.io/library/archlinux:base
+RUN sed -i '/^\[options\]/a DisableSandbox' /etc/pacman.conf && pacman -Syu --noconfirm --needed \
+	linux mkinitcpio e2fsprogs dbus seatd sway swaybg foot libnotify bluez python python-dbus-next python-pillow \
+	python-grpcio python-grpcio-tools python-protobuf libwebp-utils inter-font ttf-jetbrains-mono ttf-dejavu \
+	noto-fonts cantarell-fonts ttf-hack-nerd adwaita-cursors qt6-svg qt6-imageformats \
+	qemu-system-x86 qemu-ui-egl-headless qemu-hw-display-virtio-gpu qemu-hw-display-virtio-gpu-gl \
+	qemu-hw-display-virtio-gpu-pci qemu-hw-display-virtio-gpu-pci-gl virglrenderer mesa \
+	libpulse libxkbcommon-x11 libxcursor libxdamage libxi libxrandr libxtst nss alsa-lib libbsd \
+	&& rm -rf /var/cache/pacman/pkg/*
+# Quickshell as on nikarh's desktop: from the package repository github.com/nikarh/arch-repo
+RUN pacman-key --init && \
+	curl -fsSL https://raw.githubusercontent.com/nikarh/arch-repo/main/repo-signing.pub.asc | pacman-key --add - && \
+	pacman-key --lsign-key BA62FFDA500B760F && \
+	printf '\n[nikarh]\nServer = https://github.com/nikarh/arch-repo/releases/download/repo-$arch\n' >> /etc/pacman.conf && \
+	pacman -Sy --noconfirm --needed quickshell-nikarh-git && rm -rf /var/cache/pacman/pkg/*
+RUN sed -i 's/^MODULES=.*/MODULES=(virtio_blk virtio_pci virtio_gpu virtio_net ext4 9p 9pnet_virtio)/; s/^HOOKS=.*/HOOKS=(base udev modconf block filesystems)/' \
+	/etc/mkinitcpio.conf && mkinitcpio -k "$(ls /usr/lib/modules)" -g /boot/initrd-vm
+# The user of the desktop
+RUN useradd -m me && echo > /etc/fstab && systemd-machine-id-setup && \
+	systemctl mask serial-getty@ttyS0.service getty@tty1.service systemd-firstboot.service \
+		systemd-networkd-wait-online.service bluetooth.service && \
+	systemctl enable systemd-networkd && \
+	printf '[Match]\nName=en*\n[Network]\nDHCP=yes\n' > /etc/systemd/network/20-wired.network

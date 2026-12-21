@@ -1,0 +1,141 @@
+#!/bin/bash
+# Runs in the container, started by record.sh: makes the VM's disk, starts the Android emulator with the app, plays
+# each scene with the VM while host.py films both screens, and composes the animations into /out
+set -e -o pipefail
+DEMO=/src/demo
+CACHE=/cache  # kept between runs: the disk and the emulator's AVD
+export ANDROID_SDK_ROOT=/sdk ANDROID_HOME=/sdk ANDROID_AVD_HOME=$CACHE/avd
+ADB=/sdk/platform-tools/adb
+SERIAL=emulator-5554
+APP=dev.nikarh.bthandoff
+
+scenes=("$@")
+[ ${#scenes[@]} -gt 0 ] || scenes=(handoff)
+
+quietly() {
+	"$@" > /tmp/build.log 2>&1 || { tail -n 60 /tmp/build.log; exit 1; }
+}
+
+echo "Making the disk"
+install -m755 /src/linux/target/release/bt-handoff /usr/local/bin/bt-handoff
+mkdir -p /usr/share/backgrounds && python3 $DEMO/guest/wallpaper.py /usr/share/backgrounds/demo.png 1024 640
+cat > /etc/systemd/system/demo.service <<-EOF
+	[Unit]
+	After=multi-user.target dbus.service systemd-networkd.service
+	[Service]
+	ExecStartPre=/usr/bin/mkdir -p /opt/demo /opt/panel
+	ExecStartPre=/usr/bin/mount -t 9p -o trans=virtio,version=9p2000.L,ro demo /opt/demo
+	ExecStartPre=/usr/bin/mount -t 9p -o trans=virtio,version=9p2000.L,ro panel /opt/panel
+	ExecStart=/usr/bin/python3 -u /opt/demo/main.py
+	StandardOutput=file:/dev/ttyS0
+	StandardError=file:/dev/ttyS0
+	[Install]
+	WantedBy=multi-user.target
+EOF
+systemctl enable -q demo
+# The scenes, the simulated BlueZ and the panel come from the checkout through 9p: the disk changes only with what's
+# installed
+stamp=$(cat /usr/local/bin/bt-handoff /usr/share/backgrounds/demo.png $DEMO/container.sh <(pacman -Q) | sha256sum)
+if [ ! -f $CACHE/root.img ] || [ "$(cat $CACHE/root.stamp 2> /dev/null)" != "$stamp" ]; then
+	rm -rf /vm/root && mkdir -p /vm/root/{dev,proc,sys,run,tmp}
+	tar -C / --one-file-system --exclude=./vm --exclude=./cache --exclude=./src --exclude=./sdk --exclude=./out \
+		--exclude=./proc --exclude=./sys --exclude=./dev --exclude=./run --exclude=./tmp --exclude=./var/cache/pacman \
+		-cf - . | tar -C /vm/root -xf -
+	echo laptop > /vm/root/etc/hostname
+	chmod 1777 /vm/root/tmp
+	rm -f $CACHE/root.img
+	quietly mkfs.ext4 -q -d /vm/root $CACHE/root.img 8G
+	rm -rf /vm/root
+	echo "$stamp" > $CACHE/root.stamp
+fi
+
+echo "Starting the phone"
+AVD=phone
+if [ ! -f "$ANDROID_AVD_HOME/$AVD.ini" ]; then
+	mkdir -p "$ANDROID_AVD_HOME/$AVD.avd"
+	printf '%s\n' "avd.ini.encoding=UTF-8" "path=$ANDROID_AVD_HOME/$AVD.avd" "target=android-35" > "$ANDROID_AVD_HOME/$AVD.ini"
+	printf '%s\n' \
+		"image.sysdir.1=system-images/android-35/default/x86_64/" "abi.type=x86_64" "hw.cpu.arch=x86_64" \
+		"tag.id=default" "PlayStore.enabled=false" "hw.lcd.width=1080" "hw.lcd.height=2400" "hw.lcd.density=420" \
+		"hw.ramSize=3072" "disk.dataPartition.size=4G" "hw.keyboard=yes" "hw.gpu.enabled=yes" \
+		"hw.device.name=pixel_9" "showDeviceFrame=no" \
+		> "$ANDROID_AVD_HOME/$AVD.avd/config.ini"
+fi
+$ADB start-server > /dev/null 2>&1
+# Already running when the container is kept for more runs; otherwise what an earlier container left locked is free
+if ! grep -q "^$SERIAL" < <($ADB devices); then
+	find "$ANDROID_AVD_HOME/$AVD.avd" -name '*.lock' -prune -exec rm -rf {} +
+	setsid -f /sdk/emulator/emulator -avd $AVD -port 5554 -no-window -no-audio \
+		-no-boot-anim -gpu swiftshader_indirect -grpc 8554 -no-snapshot -camera-back none -camera-front none \
+		> /tmp/emulator.log 2>&1
+fi
+$ADB -s $SERIAL wait-for-device
+until [ "$($ADB -s $SERIAL shell getprop sys.boot_completed 2> /dev/null | tr -d '\r')" = 1 ]; do
+	sleep 1
+done
+phone() { $ADB -s $SERIAL "$@"; }
+phone install -r -g /src/android/app/build/outputs/apk/debug/app-debug.apk > /dev/null
+phone shell cmd uimode night yes
+phone shell settings put system show_touches 1
+# Larger, as a phone with big text: it's shown small next to the laptop
+phone shell wm density 560
+sleep 4  # the system UI starts again with it, and would forget the status bar below
+phone shell settings put global window_animation_scale 1
+phone shell cmd notification set_dnd off
+# A tidy status bar: 9:41, full battery and signal, no notification icons but ours
+phone shell settings put global sysui_demo_allowed 1
+demo() { phone shell am broadcast -a com.android.systemui.demo -e command "$@" > /dev/null; }
+demo enter
+demo clock -e hhmm 0941
+demo battery -e level 100 -e plugged false
+demo network -e wifi show -e level 4 -e fully true
+demo network -e mobile hide
+demo notifications -e visible false
+demo status -e bluetooth hide -e location hide -e alarm hide -e volume hide -e mute hide -e speakerphone hide \
+	-e tty hide -e eri hide -e sync hide -e zen hide
+phone emu redir add udp:47501:47417 > /dev/null
+
+failed=0
+for scene in "${scenes[@]}"; do
+	printf '\n## %s\n' "$scene"
+	key=$(head -c 32 /dev/urandom | base64 -w0 | tr '+/' '-_' | tr -d '=')
+	# The phone starts afresh in each scene: the household, its name, and the headphones connected to it
+	phone shell am force-stop $APP
+	phone shell pm clear $APP > /dev/null
+	for p in POST_NOTIFICATIONS BLUETOOTH_CONNECT BLUETOOTH_SCAN BLUETOOTH_ADVERTISE; do
+		phone shell pm grant $APP android.permission.$p
+	done
+	phone shell "run-as $APP sh -c 'mkdir -p shared_prefs && cat > shared_prefs/settings.xml'" <<-EOF
+		<?xml version='1.0' encoding='utf-8' standalone='yes' ?>
+		<map>
+		    <string name="key">$key</string>
+		    <string name="name">Pixel 9</string>
+		    <string name="simulate">4C:87:5D:1A:2B:3C</string>
+		</map>
+	EOF
+	# The phone's frames reach the laptop through 10.0.2.2 (host.py). It would learn that address from the laptop's
+	# frames, but through the emulator's port forwarding they come from 127.0.0.1
+	phone shell "run-as $APP sh -c 'cat > shared_prefs/peers.xml'" <<-EOF
+		<?xml version='1.0' encoding='utf-8' standalone='yes' ?>
+		<map>
+		    <long name="10.0.2.2" value="$(date +%s)" />
+		</map>
+	EOF
+	vm=/vm/$scene
+	rm -rf "$vm" "$CACHE/work/$scene" && mkdir -p "$vm" "$CACHE/work/$scene" && : > "$vm/serial"
+	timeout -k 5 300 qemu-system-x86_64 -machine q35 -enable-kvm -cpu host -smp 4 -m 4G -nodefaults -no-reboot \
+		-kernel /usr/lib/modules/*/vmlinuz -initrd /boot/initrd-vm \
+		-append "root=/dev/vda rw console=ttyS0 quiet loglevel=3 fbcon=map:9 demo=$scene key=$key" \
+		-drive file=$CACHE/root.img,if=virtio,format=raw,snapshot=on \
+		-virtfs local,path=$DEMO/guest,mount_tag=demo,security_model=none,readonly=on \
+		-virtfs local,path=/src/examples/quickshell,mount_tag=panel,security_model=none,readonly=on \
+		-netdev user,id=net,hostfwd=udp:127.0.0.1:47502-:47417 -device virtio-net-pci,netdev=net \
+		-device virtio-gpu-gl-pci,id=gpu,max_outputs=1,xres=2048,yres=1280 \
+		-display egl-headless,rendernode=/dev/dri/renderD128 \
+		-device virtio-keyboard-pci -serial "file:$vm/serial" -vnc "unix:$vm/vnc0,id=vnc0,display=gpu,head=0" \
+		-monitor "unix:$vm/monitor,server,nowait" 2> "$vm/qemu" &
+	python3 $DEMO/host.py "$vm" "$CACHE/work/$scene" 2048 1280 || failed=1
+	wait %?qemu 2> /dev/null || true
+	[ $failed = 1 ] || python3 $DEMO/compose.py $CACHE/work "$scene" "/out/$scene.webp" || failed=1
+done
+exit $failed
