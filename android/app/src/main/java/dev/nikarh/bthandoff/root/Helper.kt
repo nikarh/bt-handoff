@@ -84,7 +84,7 @@ object Helper {
                 }
             }
         for (p in PROFILES) if (!runCatching { adapter.getProfileProxy(ctx, listener, p) }.getOrDefault(false)) pending--
-        if (pending <= 0) start() else handler.postDelayed(start, 4000)
+        if (pending <= 0) start() else handler.postDelayed(start, 2000)
         Looper.loop()
     }
 
