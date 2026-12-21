@@ -109,10 +109,11 @@ class Household(
         fun hmac(
             key: ByteArray,
             data: ByteArray,
-        ): ByteArray = Mac.getInstance("HmacSHA256").run {
-            init(SecretKeySpec(key, "HmacSHA256"))
-            doFinal(data)
-        }
+        ): ByteArray =
+            Mac.getInstance("HmacSHA256").run {
+                init(SecretKeySpec(key, "HmacSHA256"))
+                doFinal(data)
+            }
 
         fun hex(b: ByteArray): String = b.joinToString("") { "%02x".format(it) }
 

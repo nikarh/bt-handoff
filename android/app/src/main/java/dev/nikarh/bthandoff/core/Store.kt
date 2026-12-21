@@ -1,0 +1,52 @@
+package dev.nikarh.bthandoff.core
+
+import android.content.Context
+import android.os.Build
+import androidx.core.content.edit
+import dev.nikarh.bthandoff.proto.Household
+import java.security.SecureRandom
+
+/** Settings and what this host remembers: its sender id, the household key, the names of other hosts. */
+class Store(
+    ctx: Context,
+) {
+    private val prefs = ctx.getSharedPreferences("settings", Context.MODE_PRIVATE)
+    private val namePrefs = ctx.getSharedPreferences("names", Context.MODE_PRIVATE)
+
+    /** 4 random bytes chosen on first use and kept. */
+    val sender: Int
+        get() {
+            if (!prefs.contains(SENDER)) prefs.edit { putInt(SENDER, SecureRandom().nextInt()) }
+            return prefs.getInt(SENDER, 0)
+        }
+
+    var name: String
+        get() = prefs.getString(NAME, null) ?: Household.fitName(Build.MODEL)
+        set(v) = prefs.edit { putString(NAME, Household.fitName(v)) }
+
+    /** The household key as unpadded base64url, or empty when not set. */
+    var key: String
+        get() = prefs.getString(KEY, "")!!
+        set(v) = prefs.edit { putString(KEY, v.trim()) }
+
+    /** The ntfy-compatible relay, or empty when off. */
+    var relay: String
+        get() = prefs.getString(RELAY, "")!!
+        set(v) = prefs.edit { putString(RELAY, v.trim().trimEnd('/')) }
+
+    fun household(): Household? = Household.parseKey(key)?.let(::Household)
+
+    fun names(): Map<Int, String> = namePrefs.all.mapNotNull { (k, v) -> k.toLongOrNull(16)?.toInt()?.let { it to v.toString() } }.toMap()
+
+    fun learn(
+        sender: Int,
+        name: String,
+    ) = namePrefs.edit { putString(Household.idHex(sender), name) }
+
+    private companion object {
+        const val SENDER = "sender"
+        const val NAME = "name"
+        const val KEY = "key"
+        const val RELAY = "relay"
+    }
+}

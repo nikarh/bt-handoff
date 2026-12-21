@@ -183,13 +183,7 @@ class Agent(
         }
 
     private fun handle(f: Frame) {
-        if (f.type != Type.HELLO && f.sender !in names) {
-            val last = helloSent[f.sender]
-            if (last == null || now() - last >= HELLO_INTERVAL) {
-                helloSent[f.sender] = now()
-                send(frame(Type.HELLO, name = name))
-            }
-        }
+        if (f.type != Type.HELLO && f.sender !in names) helloTo(f.sender)
         when (f.type) {
             Type.HELLO -> {
                 val n = f.name ?: return
@@ -197,6 +191,8 @@ class Agent(
                     names[f.sender] = n
                     nameLearned(f.sender, n)
                     publish()
+                    // A host that started after us learns our name this way.
+                    helloTo(f.sender)
                 }
             }
 
@@ -224,6 +220,14 @@ class Agent(
                 publish()
             }
         }
+    }
+
+    /** HELLO in reply to [sender], at most once a minute per sender. */
+    private fun helloTo(sender: Int) {
+        val last = helloSent[sender]
+        if (last != null && now() - last < HELLO_INTERVAL) return
+        helloSent[sender] = now()
+        send(frame(Type.HELLO, name = name))
     }
 
     private fun giveAway(

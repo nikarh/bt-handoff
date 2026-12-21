@@ -20,6 +20,25 @@ sdkmanager --sdk_root="$ANDROID_HOME" "platforms;android-37.2" "build-tools;37.0
 description = "Install the Android emulator and a system image without Google services"
 run = 'yes | sdkmanager --sdk_root="$ANDROID_HOME" "emulator" "system-images;android-35;default;x86_64"'
 
+[tasks."android:check"]
+description = "The Android app's checks: ktlint (spotless), JVM tests, Android Lint, a debug build"
+dir = "android"
+run = "./gradlew spotlessCheck :app:testDebugUnitTest :app:lintDebug :app:assembleDebug"
+
+[tasks."android:build"]
+description = "The Android app's APK (android/app/build/outputs/apk/release/app-release.apk, signed with the debug key)"
+dir = "android"
+run = "./gradlew :app:assembleRelease"
+
+[tasks."android:install"]
+description = "Build the debug APK and install it on the phone on adb (ANDROID_SERIAL), then start it"
+dir = "android"
+run = """
+./gradlew -q :app:assembleDebug
+adb install -r -g app/build/outputs/apk/debug/app-debug.apk
+adb shell am start -n dev.nikarh.bthandoff/.ui.MainActivity
+"""
+
 [tasks."probe:android"]
 description = "Build the Android feasibility probe (probe/android/out: probe.jar for app_process, probe.apk)"
 run = "probe/android/build.sh"

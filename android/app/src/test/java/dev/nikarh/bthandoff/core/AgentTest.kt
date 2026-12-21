@@ -90,7 +90,12 @@ class AgentTest {
             assertTrue(result.await())
             assertEquals(listOf(Type.CLAIM, Type.HELD), r.types())
             assertEquals(listOf("connect"), r.control.calls)
-            assertEquals(Where.Here, r.agent.state.value.single().where)
+            assertEquals(
+                Where.Here,
+                r.agent.state.value
+                    .single()
+                    .where,
+            )
         }
 
     @Test
@@ -98,7 +103,12 @@ class AgentTest {
         runTest {
             val r = Rig(this)
             r.from(Type.HELD)
-            assertEquals(Where.On("laptop"), r.agent.state.value.single().where)
+            assertEquals(
+                Where.On("laptop"),
+                r.agent.state.value
+                    .single()
+                    .where,
+            )
             r.control.onConnect = { r.agent.onConnection(it, true) }
             val result = r.agent.take(mac)
             runCurrent()
@@ -148,7 +158,12 @@ class AgentTest {
             r.from(Type.HELD)
             runCurrent()
             assertEquals(listOf("refuse true", "disconnect", "refuse false"), r.control.calls)
-            assertEquals(Where.On("laptop"), r.agent.state.value.single().where)
+            assertEquals(
+                Where.On("laptop"),
+                r.agent.state.value
+                    .single()
+                    .where,
+            )
         }
 
     @Test
@@ -205,7 +220,12 @@ class AgentTest {
             advanceTimeBy(5_000)
             r.agent.where()
             advanceTimeBy(Agent.STALE_AFTER_WHERE_MS + 1)
-            assertEquals(Where.Free, r.agent.state.value.single().where)
+            assertEquals(
+                Where.Free,
+                r.agent.state.value
+                    .single()
+                    .where,
+            )
         }
 
     @Test
@@ -219,6 +239,25 @@ class AgentTest {
             assertEquals("phone", r.sent.single().name)
             r.agent.receive(household.encode(Frame(Type.HELLO, stranger, r.now(), 99, 0, "tablet")))
             r.from(Type.HELD, sender = stranger)
-            assertEquals(Where.On("tablet"), r.agent.state.value.single().where)
+            assertEquals(
+                Where.On("tablet"),
+                r.agent.state.value
+                    .single()
+                    .where,
+            )
+        }
+
+    @Test
+    fun aNewNameGetsAHelloBack() =
+        runTest {
+            val r = Rig(this)
+            val later = 0x04040404
+            r.agent.receive(household.encode(Frame(Type.HELLO, later, r.now(), 1, 0, "tablet")))
+            assertEquals(listOf(Type.HELLO), r.types())
+            r.agent.receive(household.encode(Frame(Type.HELLO, later, r.now(), 2, 0, "tablet")))
+            assertEquals(listOf(Type.HELLO), r.types())
+            advanceTimeBy(61_000)
+            r.agent.receive(household.encode(Frame(Type.HELLO, later, r.now(), 3, 0, "tablet 2")))
+            assertEquals(listOf(Type.HELLO, Type.HELLO), r.types())
         }
 }
