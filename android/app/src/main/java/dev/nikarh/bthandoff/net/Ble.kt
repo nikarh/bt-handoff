@@ -13,6 +13,7 @@ import android.bluetooth.le.ScanSettings
 import android.os.Handler
 import android.os.Looper
 import android.util.Log
+import dev.nikarh.bthandoff.core.quietly
 
 /**
  * Frames as BLE advertisements (docs/protocol.md "Transports"): legacy, non-connectable, manufacturer data of company
@@ -66,7 +67,7 @@ class Ble(
     }
 
     fun stop() {
-        if (scanning) runCatching { adapter.bluetoothLeScanner?.stopScan(scanCallback) }
+        if (scanning) quietly { adapter.bluetoothLeScanner?.stopScan(scanCallback) }
         scanning = false
     }
 
@@ -94,7 +95,7 @@ class Ble(
                 }
             }
         runCatching { advertiser.startAdvertisingSet(params, data, null, null, null, cb) }
-            .onSuccess { handler.postDelayed({ runCatching { advertiser.stopAdvertisingSet(cb) } }, SEND_MS) }
+            .onSuccess { handler.postDelayed({ quietly { advertiser.stopAdvertisingSet(cb) } }, SEND_MS) }
             .onFailure { Log.w(TAG, "BLE advertise: $it") }
     }
 

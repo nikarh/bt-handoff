@@ -27,6 +27,8 @@ import androidx.compose.foundation.lazy.LazyListScope
 import androidx.compose.foundation.selection.toggleable
 import androidx.compose.foundation.shape.RoundedCornerShape
 import androidx.compose.foundation.text.KeyboardOptions
+import androidx.compose.foundation.text.input.rememberTextFieldState
+import androidx.compose.foundation.text.input.setTextAndPlaceCursorAtEnd
 import androidx.compose.material3.AlertDialog
 import androidx.compose.material3.ButtonDefaults
 import androidx.compose.material3.ExperimentalMaterial3Api
@@ -36,6 +38,7 @@ import androidx.compose.material3.LargeTopAppBar
 import androidx.compose.material3.ListItem
 import androidx.compose.material3.ListItemDefaults
 import androidx.compose.material3.MaterialTheme
+import androidx.compose.material3.OutlinedSecureTextField
 import androidx.compose.material3.OutlinedTextField
 import androidx.compose.material3.Scaffold
 import androidx.compose.material3.Surface
@@ -62,9 +65,7 @@ import androidx.compose.ui.text.TextRange
 import androidx.compose.ui.text.TextStyle
 import androidx.compose.ui.text.font.FontFamily
 import androidx.compose.ui.text.input.KeyboardType
-import androidx.compose.ui.text.input.PasswordVisualTransformation
 import androidx.compose.ui.text.input.TextFieldValue
-import androidx.compose.ui.text.input.VisualTransformation
 import androidx.compose.ui.text.style.TextOverflow
 import androidx.compose.ui.unit.dp
 import androidx.core.net.toUri
@@ -497,7 +498,6 @@ private fun Item(
 ) {
     val alpha = if (enabled) 1f else 0.38f
     ListItem(
-        headlineContent = { Text(title, color = MaterialTheme.colorScheme.onSurface.copy(alpha = alpha)) },
         supportingContent = {
             Text(
                 summary,
@@ -512,7 +512,7 @@ private fun Item(
         },
         colors = ListItemDefaults.colors(containerColor = Color.Transparent),
         modifier = if (onClick != null) Modifier.clickable(enabled = enabled, onClick = onClick) else Modifier,
-    )
+    ) { Text(title, color = MaterialTheme.colorScheme.onSurface.copy(alpha = alpha)) }
 }
 
 @Composable
@@ -526,7 +526,6 @@ private fun SwitchItem(
 ) {
     val alpha = if (enabled) 1f else 0.38f
     ListItem(
-        headlineContent = { Text(title, color = MaterialTheme.colorScheme.onSurface.copy(alpha = alpha)) },
         supportingContent = { Text(summary, color = MaterialTheme.colorScheme.onSurfaceVariant.copy(alpha = alpha)) },
         leadingContent = {
             Icon(painterResource(icon), contentDescription = null, tint = MaterialTheme.colorScheme.onSurfaceVariant.copy(alpha = alpha))
@@ -534,7 +533,7 @@ private fun SwitchItem(
         trailingContent = { Switch(checked = checked, onCheckedChange = null, enabled = enabled) },
         colors = ListItemDefaults.colors(containerColor = Color.Transparent),
         modifier = Modifier.toggleable(value = checked, enabled = enabled, role = Role.Switch, onValueChange = onChange),
-    )
+    ) { Text(title, color = MaterialTheme.colorScheme.onSurface.copy(alpha = alpha)) }
 }
 
 /** Edits one text value. The help line is always there and turns into the error, so the dialog keeps its size. */
@@ -588,7 +587,8 @@ private fun KeyDialog(
     close: () -> Unit,
     save: (String) -> Unit,
 ) {
-    var key by remember { mutableStateOf(initial) }
+    val field = rememberTextFieldState(initial)
+    val key = field.text.trim().toString()
     val valid = key.isEmpty() || Household.parseKey(key) != null
     AlertDialog(
         onDismissRequest = close,
@@ -596,24 +596,20 @@ private fun KeyDialog(
         title = { Text("Household key") },
         text = {
             Column {
-                OutlinedTextField(
-                    value = key,
-                    onValueChange = { key = it.trim() },
-                    singleLine = true,
+                OutlinedSecureTextField(
+                    state = field,
                     isError = !valid,
                     supportingText = {
                         Text(if (valid) "The same on all your devices. Keep it secret." else "Not a valid key", minLines = 2, maxLines = 2)
                     },
                     textStyle = TextStyle(fontFamily = FontFamily.Monospace),
-                    visualTransformation = if (key.isEmpty()) VisualTransformation.None else PasswordVisualTransformation(),
-                    keyboardOptions = KeyboardOptions(keyboardType = KeyboardType.Password),
                     trailingIcon = {
                         IconButton(onClick = {
                             clipboard
                                 ?.primaryClip
                                 ?.getItemAt(0)
                                 ?.text
-                                ?.let { key = it.toString().trim() }
+                                ?.let { field.setTextAndPlaceCursorAtEnd(it.toString().trim()) }
                         }) { Icon(painterResource(R.drawable.ic_paste), contentDescription = "Paste") }
                     },
                     modifier = Modifier.fillMaxWidth(),
@@ -627,7 +623,10 @@ private fun KeyDialog(
                         )
                         Text("Copy")
                     }
-                    TextButton(onClick = { key = Household.generateKey() }, enabled = key.isEmpty()) { Text("Generate") }
+                    TextButton(
+                        onClick = { field.setTextAndPlaceCursorAtEnd(Household.generateKey()) },
+                        enabled = key.isEmpty(),
+                    ) { Text("Generate") }
                 }
             }
         },

@@ -25,6 +25,7 @@ import dev.nikarh.bthandoff.core.Agent
 import dev.nikarh.bthandoff.core.LocalDevice
 import dev.nikarh.bthandoff.core.Route
 import dev.nikarh.bthandoff.core.Store
+import dev.nikarh.bthandoff.core.quietly
 import dev.nikarh.bthandoff.net.Ble
 import dev.nikarh.bthandoff.net.Lan
 import dev.nikarh.bthandoff.net.Relay
@@ -225,7 +226,7 @@ class HandoffService : Service() {
 
     private fun teardown() {
         agent0.value = null
-        netCallback?.let { cb -> runCatching { getSystemService(ConnectivityManager::class.java)?.unregisterNetworkCallback(cb) } }
+        netCallback?.let { cb -> quietly { getSystemService(ConnectivityManager::class.java)?.unregisterNetworkCallback(cb) } }
         netCallback = null
         ble?.stop()
         lan?.stop()

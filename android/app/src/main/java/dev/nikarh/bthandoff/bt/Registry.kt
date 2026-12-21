@@ -16,6 +16,7 @@ import androidx.core.content.ContextCompat
 import androidx.core.content.IntentCompat
 import dev.nikarh.bthandoff.core.Kind
 import dev.nikarh.bthandoff.core.LocalDevice
+import dev.nikarh.bthandoff.core.quietly
 
 /**
  * The paired audio and input devices of this phone, and which of them are connected. A device counts as connected
@@ -99,11 +100,11 @@ class Registry(
     }
 
     fun stop() {
-        runCatching { ctx.unregisterReceiver(receiver) }
+        quietly { ctx.unregisterReceiver(receiver) }
         // Closing a proxy calls onServiceDisconnected, which removes it from the map: close a copy.
         val all = proxies.toMap()
         proxies.clear()
-        for ((p, proxy) in all) runCatching { adapter?.closeProfileProxy(p, proxy) }
+        for ((p, proxy) in all) quietly { adapter?.closeProfileProxy(p, proxy) }
     }
 
     fun devices(): List<LocalDevice> =

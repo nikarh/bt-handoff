@@ -16,6 +16,7 @@ import android.content.Context
 import android.os.Build
 import android.os.ParcelUuid
 import android.util.Log
+import dev.nikarh.bthandoff.core.quietly
 import dev.nikarh.bthandoff.proto.Pairing
 import kotlinx.coroutines.CompletableDeferred
 import kotlinx.coroutines.channels.Channel
@@ -148,8 +149,8 @@ class JoinClient(
                 }
             }
         gatt?.let {
-            runCatching { it.disconnect() }
-            runCatching { it.close() }
+            quietly { it.disconnect() }
+            quietly { it.close() }
         }
         val r =
             result
@@ -189,7 +190,7 @@ class JoinClient(
         try {
             return found.await()
         } finally {
-            runCatching { scanner.stopScan(cb) }
+            quietly { scanner.stopScan(cb) }
         }
     }
 
