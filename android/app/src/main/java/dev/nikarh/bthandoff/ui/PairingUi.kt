@@ -57,6 +57,7 @@ import androidx.lifecycle.compose.LocalLifecycleOwner
 import com.google.zxing.BarcodeFormat
 import com.google.zxing.BinaryBitmap
 import com.google.zxing.EncodeHintType
+import com.google.zxing.LuminanceSource
 import com.google.zxing.PlanarYUVLuminanceSource
 import com.google.zxing.common.HybridBinarizer
 import com.google.zxing.qrcode.QRCodeReader
@@ -98,7 +99,7 @@ fun ScanScreen(
                             val plane = it.planes[0]
                             val bytes = ByteArray(plane.buffer.remaining()).also { b -> plane.buffer.get(b) }
                             val source = PlanarYUVLuminanceSource(bytes, plane.rowStride, it.height, 0, 0, it.width, it.height, false)
-                            val text = runCatching { reader.decode(BinaryBitmap(HybridBinarizer(source))).text }.getOrNull()
+                            val text = decodeQr(reader, source)
                             if (text != null && text.startsWith("bthandoff:") && done.compareAndSet(false, true)) {
                                 p.unbindAll()
                                 found(text)
@@ -235,3 +236,15 @@ fun JoinDialog(
         },
     )
 }
+
+/**
+ * The text of the QR code in [source], also when it is inverted: `bt-handoff pair` draws its code for a dark terminal,
+ * so on a light one it shows light modules on dark.
+ */
+internal fun decodeQr(
+    reader: QRCodeReader,
+    source: LuminanceSource,
+): String? =
+    listOf(source, source.invert()).firstNotNullOfOrNull {
+        runCatching { reader.decode(BinaryBitmap(HybridBinarizer(it))).text }.getOrNull()
+    }
