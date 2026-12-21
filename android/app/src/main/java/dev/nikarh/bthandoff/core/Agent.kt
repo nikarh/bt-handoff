@@ -3,6 +3,8 @@ package dev.nikarh.bthandoff.core
 import dev.nikarh.bthandoff.proto.Frame
 import dev.nikarh.bthandoff.proto.Household
 import dev.nikarh.bthandoff.proto.Inbox
+import dev.nikarh.bthandoff.proto.NameAssembler
+import dev.nikarh.bthandoff.proto.NameParts
 import dev.nikarh.bthandoff.proto.Type
 import kotlinx.coroutines.CompletableDeferred
 import kotlinx.coroutines.CoroutineScope
@@ -82,6 +84,7 @@ class Agent(
     private val log: (String) -> Unit = {},
 ) {
     private val inbox = Inbox(self, now)
+    private val assembler = NameAssembler(now)
     private var seq = 0
     private var name = Household.fitName(selfName)
     private var devices: Map<Int, LocalDevice> = emptyMap()
@@ -98,14 +101,15 @@ class Agent(
     val state: StateFlow<List<DeviceState>> = state0.asStateFlow()
 
     fun start() {
-        send(frame(Type.HELLO, name = name))
+        hello()
         send(frame(Type.WHERE))
         for ((id, d) in devices) if (d.mac in connected.value) send(frame(Type.HELD, id))
     }
 
+    /** This host was renamed: every host hears it at once. */
     fun setName(n: String) {
         name = Household.fitName(n)
-        send(frame(Type.HELLO, name = name))
+        hello()
     }
 
     fun setDevices(list: List<LocalDevice>) {
@@ -185,17 +189,14 @@ class Agent(
         }
 
     private fun handle(f: Frame) {
-        if (f.type != Type.HELLO && f.sender !in names) helloTo(f.sender)
+        if (f.type != Type.HELLO && f.type != Type.NAME && f.sender !in names) helloTo(f.sender)
         when (f.type) {
             Type.HELLO -> {
-                val n = f.name ?: return
-                if (names[f.sender] != n) {
-                    names[f.sender] = n
-                    nameLearned(f.sender, n)
-                    publish()
-                    // A host that started after us learns our name this way.
-                    helloTo(f.sender)
-                }
+                learn(f.sender, f.name?.trim() ?: return)
+            }
+
+            Type.NAME -> {
+                learn(f.sender, assembler.add(f) ?: return)
             }
 
             Type.CLAIM -> {
@@ -224,12 +225,38 @@ class Agent(
         }
     }
 
+    /**
+     * A host told its name. It is answered with ours (at most once a minute) whether the name is new or not: a host
+     * that started after us, or heard only part of an earlier exchange, learns our name this way.
+     */
+    private fun learn(
+        sender: Int,
+        n: String,
+    ) {
+        if (names[sender] != n) {
+            names[sender] = n
+            nameLearned(sender, n)
+            publish()
+        }
+        helloTo(sender)
+    }
+
     /** HELLO in reply to [sender], at most once a minute per sender. */
     private fun helloTo(sender: Int) {
         val last = helloSent[sender]
         if (last != null && now() - last < HELLO_INTERVAL) return
         helloSent[sender] = now()
-        send(frame(Type.HELLO, name = name))
+        hello()
+    }
+
+    /**
+     * HELLO, then the same name as NAME parts with the same time: the transport sends HELLO where it fits (the
+     * network, the relay) and the parts over BLE, where it doesn't.
+     */
+    private fun hello() {
+        val hello = frame(Type.HELLO, name = name)
+        send(hello)
+        for ((device, part) in NameParts.of(name)) send(frame(Type.NAME, device, part = part, time = hello.time))
     }
 
     private fun giveAway(
@@ -265,8 +292,10 @@ class Agent(
         type: Type,
         device: Int = 0,
         name: String? = null,
+        part: List<Byte> = emptyList(),
+        time: Long = now(),
     ): Frame {
-        val f = Frame(type, self, now(), seq, device, name)
+        val f = Frame(type, self, time, seq, device, name, part)
         seq = (seq + 1) and 0xff
         log("out $f")
         return f

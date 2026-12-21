@@ -2,6 +2,8 @@ package dev.nikarh.bthandoff.core
 
 import dev.nikarh.bthandoff.proto.Frame
 import dev.nikarh.bthandoff.proto.Household
+import dev.nikarh.bthandoff.proto.NameAssembler
+import dev.nikarh.bthandoff.proto.NameParts
 import dev.nikarh.bthandoff.proto.Type
 import kotlinx.coroutines.ExperimentalCoroutinesApi
 import kotlinx.coroutines.test.TestScope
@@ -235,8 +237,8 @@ class AgentTest {
             val stranger = 0x03030303
             r.from(Type.WHERE, sender = stranger)
             r.from(Type.WHERE, sender = stranger)
-            assertEquals(listOf(Type.HELLO), r.types())
-            assertEquals("phone", r.sent.single().name)
+            assertEquals(listOf(Type.HELLO, Type.NAME), r.types())
+            assertEquals("phone", r.sent.first().name)
             r.agent.receive(household.encode(Frame(Type.HELLO, stranger, r.now(), 99, 0, "tablet")))
             r.from(Type.HELD, sender = stranger)
             assertEquals(
@@ -248,16 +250,57 @@ class AgentTest {
         }
 
     @Test
-    fun aNewNameGetsAHelloBack() =
+    fun everyHelloGetsAHelloBackOnceAMinute() =
         runTest {
             val r = Rig(this)
             val later = 0x04040404
             r.agent.receive(household.encode(Frame(Type.HELLO, later, r.now(), 1, 0, "tablet")))
-            assertEquals(listOf(Type.HELLO), r.types())
+            assertEquals(listOf(Type.HELLO, Type.NAME), r.types())
             r.agent.receive(household.encode(Frame(Type.HELLO, later, r.now(), 2, 0, "tablet")))
-            assertEquals(listOf(Type.HELLO), r.types())
+            assertEquals(listOf(Type.HELLO, Type.NAME), r.types())
             advanceTimeBy(61_000)
-            r.agent.receive(household.encode(Frame(Type.HELLO, later, r.now(), 3, 0, "tablet 2")))
-            assertEquals(listOf(Type.HELLO, Type.HELLO), r.types())
+            // The same name again: still answered, its sender may not have heard us.
+            r.agent.receive(household.encode(Frame(Type.HELLO, later, r.now(), 3, 0, "tablet")))
+            assertEquals(listOf(Type.HELLO, Type.NAME, Type.HELLO, Type.NAME), r.types())
+        }
+
+    @Test
+    fun aNameOverBleIsLearnedAndAnswered() =
+        runTest {
+            val r = Rig(this)
+            val phone = 0x05050505
+            val t = r.now()
+            val parts = NameParts.of("OnePlus 8T")
+            for ((i, p) in parts.withIndex()) {
+                assertEquals(emptyList<Type>(), r.types())
+                r.agent.receive(household.encode(Frame(Type.NAME, phone, t, 10 + i, p.first, part = p.second)))
+            }
+            assertEquals(listOf(Type.HELLO, Type.NAME), r.types())
+            r.from(Type.HELD, sender = phone)
+            assertEquals(
+                Where.On("OnePlus 8T"),
+                r.agent.state.value
+                    .single()
+                    .where,
+            )
+        }
+
+    @Test
+    fun helloGoesWithItsNamePartsAndARenameIsSentAtOnce() =
+        runTest {
+            val r = Rig(this)
+            r.agent.start()
+            val hello = r.sent.first()
+            assertEquals(Type.HELLO, hello.type)
+            val parts = r.sent.drop(1).takeWhile { it.type == Type.NAME }
+            assertEquals(1, parts.size)
+            assertTrue(parts.all { it.time == hello.time })
+            assertEquals(parts.map { it.device to it.part }, NameParts.of("phone"))
+            r.sent.clear()
+            r.agent.setName("OnePlus 8T")
+            assertEquals(listOf(Type.HELLO, Type.NAME, Type.NAME), r.types())
+            assertEquals("OnePlus 8T", r.sent.first().name)
+            val names = NameAssembler(r.now)
+            assertEquals("OnePlus 8T", r.sent.drop(1).firstNotNullOfOrNull { names.add(it) })
         }
 }

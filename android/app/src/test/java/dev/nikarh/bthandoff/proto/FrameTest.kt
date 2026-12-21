@@ -56,6 +56,57 @@ class FrameTest {
     }
 
     @Test
+    fun nameParts() {
+        val parts = NameParts.of("OnePlus 8T")
+        val frames =
+            parts.mapIndexed { i, (device, part) ->
+                Frame(Type.NAME, sender, 1700000000, 9 + i, device, part = part)
+            }
+        val hexes = frames.map { Household.hex(h.encode(it)) }
+        assertEquals(
+            listOf(
+                "b716112233446553f10009014f6e65506c75734478752af5fed56e",
+                "b716112233446553f1000a11203854f4f39e5fde51c62f",
+            ),
+            hexes,
+        )
+        hexes.forEach { assertTrue("fits a legacy advertisement", it.length / 2 <= 27) }
+        assertEquals(frames, hexes.map { h.decode(unhex(it)) })
+        val names = NameAssembler { 1700000000 }
+        assertNull(names.add(frames[1]))
+        assertEquals("OnePlus 8T", names.add(frames[0]))
+    }
+
+    @Test
+    fun namesComeBackWhole() {
+        for (name in listOf("", "a", "laptop", "1234567", "12345678", "Ноутбук на кухне", "x".repeat(40), "🎧".repeat(10))) {
+            val names = NameAssembler { 5 }
+            var got: String? = null
+            for ((i, p) in NameParts.of(name).withIndex().reversed()) {
+                got = names.add(Frame(Type.NAME, 1, 5, i, p.first, part = p.second))
+            }
+            assertEquals(name, Household.fitName(name), got)
+        }
+        assertEquals(30, Household.fitName("Ноутбук на кухне").toByteArray().size)
+        assertEquals(5, NameParts.of("x".repeat(40)).size)
+        assertEquals("🎧".repeat(8), Household.fitName("🎧".repeat(10)))
+    }
+
+    @Test
+    fun incompleteNamesAreDropped() {
+        var now = 100L
+        val names = NameAssembler { now }
+        val parts = NameParts.of("OnePlus 8T").map { (d, p) -> Frame(Type.NAME, 1, 100, 0, d, part = p) }
+        assertNull(names.add(parts[0]))
+        now += NameParts.WAIT
+        assertNull(names.add(parts[1]))
+        // Out-of-range index or count, and a part too long.
+        assertNull(names.add(parts[0].copy(device = 0x20000000)))
+        assertNull(names.add(parts[0].copy(device = 0x05000000)))
+        assertNull(names.add(Frame(Type.NAME, 2, 100, 0, 0, part = List(5) { 1 })))
+    }
+
+    @Test
     fun rejectsTamperedAndForeign() {
         val b = unhex(claimHex)
         b[10] = 8

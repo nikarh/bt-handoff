@@ -16,8 +16,8 @@ import android.util.Log
 
 /**
  * Frames as BLE advertisements (docs/protocol.md "Transports"): legacy, non-connectable, manufacturer data of company
- * 0xFFFF, each sent for 3 s. Scans with a filter on that company and the frame's magic byte, which Android keeps
- * running with the screen off.
+ * 0xFFFF, each sent for 3 s as its own advertising set, so the NAME parts of a name go out together. Scans with a
+ * filter on that company and the frame's magic byte, which Android keeps running with the screen off.
  */
 @SuppressLint("MissingPermission")
 class Ble(
@@ -103,8 +103,8 @@ class Ble(
         const val COMPANY = 0xFFFF
         const val MAGIC: Byte = 0xB7.toByte()
 
-        /** Frames without payload; HELLO isn't sent over BLE (it may not fit a legacy advertisement). */
-        const val MAX_FRAME = 23
+        /** What fits a legacy advertisement: a frame with at most 4 bytes of payload (NAME). HELLO goes as NAME parts. */
+        const val MAX_FRAME = 27
         const val SEND_MS = 3_000L
     }
 }

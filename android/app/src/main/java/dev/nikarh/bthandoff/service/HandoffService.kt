@@ -141,8 +141,11 @@ class HandoffService : Service() {
         bytes: ByteArray,
         f: Frame,
     ) {
-        lan?.send(bytes)
-        relay?.send(bytes)
+        // HELLO doesn't fit a BLE advertisement: its NAME parts go there instead, and only there.
+        if (f.type != Type.NAME) {
+            lan?.send(bytes)
+            relay?.send(bytes)
+        }
         if (f.type != Type.HELLO) ble?.send(bytes)
     }
 

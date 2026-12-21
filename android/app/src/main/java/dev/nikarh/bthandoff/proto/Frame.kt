@@ -15,6 +15,7 @@ enum class Type(
     WHERE(3),
     HELD(4),
     HELLO(5),
+    NAME(6),
     ;
 
     companion object {
@@ -24,7 +25,8 @@ enum class Type(
 
 /**
  * One message between hosts. [sender] and [device] are the 4-byte ids as big-endian ints; [time] is unix seconds
- * (unsigned 32-bit); [seq] is 0..255. [name] is the HELLO payload.
+ * (unsigned 32-bit); [seq] is 0..255. [name] is the HELLO payload, [part] the NAME payload (the bytes of a name part
+ * after the three in [device]).
  */
 data class Frame(
     val type: Type,
@@ -33,6 +35,7 @@ data class Frame(
     val seq: Int,
     val device: Int = 0,
     val name: String? = null,
+    val part: List<Byte> = emptyList(),
 )
 
 /** Everything derived from the household key: frame tags, device ids, the relay topic. */
@@ -52,7 +55,12 @@ class Household(
     fun deviceId(mac: String): Int = ByteBuffer.wrap(hmac(deviceKey, "bt-handoff device v1${mac.uppercase()}".toByteArray())).int
 
     fun encode(f: Frame): ByteArray {
-        val payload = f.name?.toByteArray(Charsets.UTF_8) ?: ByteArray(0)
+        val payload =
+            when (f.type) {
+                Type.HELLO -> f.name.orEmpty().toByteArray(Charsets.UTF_8)
+                Type.NAME -> f.part.toByteArray()
+                else -> ByteArray(0)
+            }
         require(payload.size <= MAX_NAME) { "a name is at most $MAX_NAME bytes" }
         val head =
             ByteBuffer
@@ -85,7 +93,8 @@ class Household(
         val device = buf.int
         val payload = body.copyOfRange(HEADER, body.size)
         val name = if (type == Type.HELLO) String(payload, Charsets.UTF_8) else null
-        return Frame(type, sender, time, seq, device, name)
+        val part = if (type == Type.NAME) payload.toList() else emptyList()
+        return Frame(type, sender, time, seq, device, name, part)
     }
 
     companion object {
@@ -122,9 +131,71 @@ class Household(
         /** A name cut to [MAX_NAME] bytes of UTF-8 without splitting a character. */
         fun fitName(name: String): String {
             var s = name.trim()
-            while (s.toByteArray(Charsets.UTF_8).size > MAX_NAME) s = s.dropLast(1)
+            while (s.toByteArray(Charsets.UTF_8).size > MAX_NAME) {
+                // A character outside the BMP is two chars: both go.
+                s = s.dropLast(if (s.length >= 2 && s[s.length - 1].isLowSurrogate()) 2 else 1)
+            }
             return s
         }
+    }
+}
+
+/**
+ * A name in NAME parts, for BLE (docs/protocol.md "NAME"): cut to [Household.MAX_NAME] bytes, then 7 bytes a part,
+ * at most 5 parts. Each is the device field (`i << 4 | (n - 1)` and the part's first 3 bytes, zero-padded) and the
+ * payload (the rest of the part, 0–4 bytes).
+ */
+object NameParts {
+    const val PART = 7
+    const val WAIT = 30L
+
+    fun of(name: String): List<Pair<Int, List<Byte>>> {
+        val bytes = Household.fitName(name).toByteArray(Charsets.UTF_8)
+        val chunks = if (bytes.isEmpty()) listOf(ByteArray(0)) else bytes.toList().chunked(PART).map { it.toByteArray() }
+        val n = chunks.size
+        return chunks.mapIndexed { i, c ->
+            val head = ByteArray(4)
+            head[0] = ((i shl 4) or (n - 1)).toByte()
+            c.copyInto(head, 1, 0, minOf(3, c.size))
+            ByteBuffer.wrap(head).int to c.drop(3)
+        }
+    }
+}
+
+/**
+ * Puts names together from NAME parts, by (sender, time); parts of a name not complete within [NameParts.WAIT]
+ * seconds of the first are dropped.
+ */
+class NameAssembler(
+    private val now: () -> Long,
+) {
+    private class Partial(
+        val since: Long,
+        val parts: Array<ByteArray?>,
+    )
+
+    private val partial = HashMap<Pair<Int, Long>, Partial>()
+
+    /** The name once all its parts are in, otherwise null. */
+    fun add(f: Frame): String? {
+        val t = now()
+        partial.entries.removeAll { t - it.value.since >= NameParts.WAIT }
+        val head = ByteBuffer.allocate(4).putInt(f.device).array()
+        val index = (head[0].toInt() and 0xff) shr 4
+        val count = (head[0].toInt() and 0x0f) + 1
+        if (index >= count || count * NameParts.PART > Household.MAX_NAME + NameParts.PART || f.part.size > NameParts.PART - 3) {
+            return null
+        }
+        val key = f.sender to f.time
+        val p = partial.getOrPut(key) { Partial(t, arrayOfNulls(count)) }
+        if (p.parts.size != count) return null
+        p.parts[index] = head.copyOfRange(1, 4) + f.part.toByteArray()
+        if (p.parts.any { it == null }) return null
+        partial.remove(key)
+        val bytes = p.parts.fold(ByteArray(0)) { acc, b -> acc + b!! }
+        var end = bytes.size
+        while (end > 0 && bytes[end - 1] == 0.toByte()) end--
+        return String(bytes, 0, end, Charsets.UTF_8).trim()
     }
 }
 
