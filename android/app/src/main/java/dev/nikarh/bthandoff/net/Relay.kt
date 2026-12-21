@@ -1,21 +1,23 @@
 package dev.nikarh.bthandoff.net
 
 import android.util.Log
+import dev.nikarh.bthandoff.proto.Household
 import org.json.JSONObject
 import java.net.HttpURLConnection
 import java.net.URL
-import java.util.Base64
 import java.util.concurrent.Executors
 
 /**
- * Frames through an ntfy-compatible relay (docs/protocol.md "Transports"): POST to send, a streaming GET of
- * `/json` to receive, reconnecting with a growing pause (1 s up to a minute) when it drops.
+ * Frames through an ntfy-compatible relay (docs/protocol.md "Transports"), encrypted with the household's relay key:
+ * POST to send (neither kept nor passed to Firebase), a streaming GET of `/json` to receive, reconnecting with a
+ * growing pause (1 s up to a minute) when it drops. Messages that don't decrypt are dropped.
  */
 class Relay(
     private val base: String,
-    private val topic: String,
+    private val household: Household,
     private val onFrame: (ByteArray) -> Unit,
 ) {
+    private val topic = household.topic
     private val sender = Executors.newSingleThreadExecutor()
 
     @Volatile private var running = false
@@ -45,13 +47,15 @@ class Relay(
     }
 
     fun send(frame: ByteArray) {
-        val text = Base64.getUrlEncoder().withoutPadding().encodeToString(frame)
+        val text = household.sealRelay(frame)
         if (sender.isShutdown) return
         sender.execute {
             runCatching {
                 val c = URL("$base/$topic").openConnection() as HttpURLConnection
                 c.requestMethod = "POST"
                 c.doOutput = true
+                c.setRequestProperty("Cache", "no")
+                c.setRequestProperty("Firebase", "no")
                 c.connectTimeout = 10_000
                 c.readTimeout = 10_000
                 c.outputStream.use { it.write(text.toByteArray()) }
@@ -76,7 +80,7 @@ class Relay(
                         pause = 1_000L
                         val o = runCatching { JSONObject(line) }.getOrNull() ?: continue
                         if (o.optString("event") != "message") continue
-                        runCatching { Base64.getUrlDecoder().decode(o.optString("message").trim()) }.getOrNull()?.let(onFrame)
+                        household.openRelay(o.optString("message"))?.let(onFrame)
                     }
                 }
             } catch (e: Exception) {

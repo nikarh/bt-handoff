@@ -53,8 +53,10 @@ class AgentTest {
     private inner class Rig(
         scope: TestScope,
         refusesNatively: Boolean = true,
+        relay: Boolean = false,
     ) {
         val sent = mutableListOf<Frame>()
+        val routes = mutableListOf<Route>()
         val moved = mutableListOf<String>()
         val control = FakeControl(refusesNatively)
         val now = { base + scope.testScheduler.currentTime / 1000 }
@@ -66,10 +68,14 @@ class AgentTest {
                 control,
                 scope.backgroundScope,
                 now,
-                { sent += it },
+                { f, route ->
+                    sent += f
+                    routes += route
+                },
                 { d, to -> moved += "${d.name} -> $to" },
                 mapOf(other to "laptop"),
                 { _, _ -> },
+                relay = relay,
             ).also { it.setDevices(listOf(LocalDevice(mac, "WH-1000XM4", Kind.AUDIO))) }
         var seq = 0
 
@@ -77,7 +83,8 @@ class AgentTest {
             type: Type,
             device: Int = dev,
             sender: Int = other,
-        ) = agent.receive(household.encode(Frame(type, sender, now(), seq++, device)))
+            viaRelay: Boolean = false,
+        ) = agent.receive(household.encode(Frame(type, sender, now(), seq++, device)), viaRelay)
 
         fun types() = sent.map { it.type }
     }
@@ -302,5 +309,68 @@ class AgentTest {
             assertEquals("OnePlus 8T", r.sent.first().name)
             val names = NameAssembler(r.now)
             assertEquals("OnePlus 8T", r.sent.drop(1).firstNotNullOfOrNull { names.add(it) })
+        }
+
+    @Test
+    fun theRelayIsForHostsNotHeardLocally() =
+        runTest {
+            val r = Rig(this, relay = true)
+            r.agent.where()
+            // The laptop is known by name but wasn't heard: the relay too.
+            assertEquals(listOf(Route.EVERYWHERE), r.routes)
+            r.from(Type.HELD, device = 42, viaRelay = true)
+            r.agent.where()
+            assertEquals(Route.EVERYWHERE, r.routes.last())
+            r.from(Type.HELD, device = 43)
+            r.agent.where()
+            assertEquals(Route.LOCAL, r.routes.last())
+            advanceTimeBy(Agent.HEARD_LOCALLY_S * 1000)
+            r.agent.where()
+            assertEquals(Route.EVERYWHERE, r.routes.last())
+        }
+
+    @Test
+    fun withoutARelayNothingGoesThere() =
+        runTest {
+            val r = Rig(this)
+            r.agent.where()
+            assertEquals(listOf(Route.LOCAL), r.routes)
+        }
+
+    @Test
+    fun anUnansweredClaimGoesThroughTheRelay() =
+        runTest {
+            val r = Rig(this, relay = true)
+            r.from(Type.HELD)
+            r.sent.clear()
+            r.routes.clear()
+            r.control.onConnect = { r.agent.onConnection(it, true) }
+            val result = r.agent.take(mac)
+            runCurrent()
+            assertEquals(listOf(Route.LOCAL), r.routes)
+            advanceTimeBy(Agent.ESCALATE_MS + 1)
+            assertEquals(listOf(Type.CLAIM, Type.CLAIM), r.types())
+            assertEquals(listOf(Route.LOCAL, Route.RELAY), r.routes)
+            // A new frame, not a copy of the first.
+            assertTrue(r.sent[0].seq != r.sent[1].seq)
+            r.from(Type.RELEASED, viaRelay = true)
+            runCurrent()
+            assertTrue(result.await())
+            assertEquals(listOf("connect"), r.control.calls)
+        }
+
+    @Test
+    fun anAnsweredClaimStaysLocal() =
+        runTest {
+            val r = Rig(this, relay = true)
+            r.from(Type.HELD)
+            r.routes.clear()
+            r.control.onConnect = { r.agent.onConnection(it, true) }
+            val result = r.agent.take(mac)
+            runCurrent()
+            advanceTimeBy(300)
+            r.from(Type.RELEASED)
+            assertTrue(result.await())
+            assertEquals(listOf(Route.LOCAL, Route.LOCAL), r.routes)
         }
 }

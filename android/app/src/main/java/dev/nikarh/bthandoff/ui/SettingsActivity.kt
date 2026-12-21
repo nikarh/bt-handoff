@@ -145,6 +145,7 @@ private fun Settings(
     var key by remember { mutableStateOf(store.key) }
     var relay by remember { mutableStateOf(store.relay) }
     var useRoot by remember { mutableStateOf(store.useRoot) }
+    var relayAlways by remember { mutableStateOf(store.relayAlways) }
     var editing by remember { mutableStateOf<Editing?>(null) }
     var scanning by remember { mutableStateOf(false) }
     var replaceWith by remember { mutableStateOf<ByteArray?>(null) }
@@ -231,7 +232,8 @@ private fun Settings(
             TextDialog(
                 title = "Relay",
                 initial = relay,
-                help = "An ntfy server, such as https://ntfy.sh. Empty: off.",
+                help = "An ntfy server, for hosts out of reach of Bluetooth and the network. Empty: off.",
+                placeholder = "https://ntfy.sh",
                 check = { if (it.isEmpty() || it.startsWith("https://") || it.startsWith("http://")) null else "Starts with https://" },
                 keyboard = KeyboardType.Uri,
                 close = { editing = null },
@@ -339,6 +341,18 @@ private fun Settings(
                     relay.ifEmpty { "Off: the local network and Bluetooth only" },
                     onClick = { editing = Editing.RELAY },
                 )
+                SwitchItem(
+                    R.drawable.ic_swap,
+                    "Always use the relay",
+                    "Otherwise only for hosts not heard over Bluetooth or the network in the last 10 minutes",
+                    checked = relayAlways,
+                    enabled = relay.isNotEmpty(),
+                    onChange = {
+                        relayAlways = it
+                        store.relayAlways = it
+                        restart()
+                    },
+                )
             }
             group("Status") {
                 Item(
@@ -427,14 +441,18 @@ private fun SwitchItem(
     summary: String,
     checked: Boolean,
     onChange: (Boolean) -> Unit,
+    enabled: Boolean = true,
 ) {
+    val alpha = if (enabled) 1f else 0.38f
     ListItem(
-        headlineContent = { Text(title) },
-        supportingContent = { Text(summary) },
-        leadingContent = { Icon(painterResource(icon), contentDescription = null) },
-        trailingContent = { Switch(checked = checked, onCheckedChange = null) },
+        headlineContent = { Text(title, color = MaterialTheme.colorScheme.onSurface.copy(alpha = alpha)) },
+        supportingContent = { Text(summary, color = MaterialTheme.colorScheme.onSurfaceVariant.copy(alpha = alpha)) },
+        leadingContent = {
+            Icon(painterResource(icon), contentDescription = null, tint = MaterialTheme.colorScheme.onSurfaceVariant.copy(alpha = alpha))
+        },
+        trailingContent = { Switch(checked = checked, onCheckedChange = null, enabled = enabled) },
         colors = ListItemDefaults.colors(containerColor = Color.Transparent),
-        modifier = Modifier.toggleable(value = checked, role = Role.Switch, onValueChange = onChange),
+        modifier = Modifier.toggleable(value = checked, enabled = enabled, role = Role.Switch, onValueChange = onChange),
     )
 }
 
@@ -448,6 +466,7 @@ private fun TextDialog(
     close: () -> Unit,
     save: (String) -> Unit,
     keyboard: KeyboardType = KeyboardType.Text,
+    placeholder: String? = null,
 ) {
     var value by remember { mutableStateOf(TextFieldValue(initial, TextRange(0, initial.length))) }
     val text = value.text.trim()
@@ -462,6 +481,7 @@ private fun TextDialog(
                 value = value,
                 onValueChange = { value = it },
                 singleLine = true,
+                placeholder = placeholder?.let { { Text(it) } },
                 isError = error != null && text.isNotEmpty(),
                 // Two lines whichever it shows, so the dialog keeps its size.
                 supportingText = { Text(error?.takeIf { text.isNotEmpty() } ?: help, minLines = 2, maxLines = 2) },

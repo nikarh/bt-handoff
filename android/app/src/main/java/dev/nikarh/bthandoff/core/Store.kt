@@ -38,6 +38,11 @@ class Store(
         get() = prefs.getString(RELAY, "")!!
         set(v) = prefs.edit { putString(RELAY, v.trim().trimEnd('/')) }
 
+    /** Every frame through the relay too, not only for hosts not heard otherwise lately. */
+    var relayAlways: Boolean
+        get() = prefs.getBoolean(RELAY_ALWAYS, false)
+        set(v) = prefs.edit { putBoolean(RELAY_ALWAYS, v) }
+
     /** Whether the app may run su for the root helper. Off until the user turns it on. */
     var useRoot: Boolean
         get() = prefs.getBoolean(USE_ROOT, false)
@@ -83,6 +88,7 @@ class Store(
         const val NAME = "name"
         const val KEY = "key"
         const val RELAY = "relay"
+        const val RELAY_ALWAYS = "relay_always"
         const val USE_ROOT = "use_root"
     }
 }

@@ -21,6 +21,7 @@ import dev.nikarh.bthandoff.bt.Registry
 import dev.nikarh.bthandoff.bt.RootControl
 import dev.nikarh.bthandoff.core.Agent
 import dev.nikarh.bthandoff.core.LocalDevice
+import dev.nikarh.bthandoff.core.Route
 import dev.nikarh.bthandoff.core.Store
 import dev.nikarh.bthandoff.net.Ble
 import dev.nikarh.bthandoff.net.Lan
@@ -125,7 +126,10 @@ class HandoffService : Service() {
                 }
             }, known = store.peers())
         lan = lanT
-        val relayT = store.relay.takeIf { it.isNotEmpty() }?.let { Relay(it, household.topic, deliver) }
+        val relayT =
+            store.relay.takeIf { it.isNotEmpty() }?.let {
+                Relay(it, household) { b -> s.launch { agent?.receive(b, viaRelay = true) } }
+            }
         relay = relayT
         s.launch {
             // su only when the user turned root on: it may show a Superuser prompt.
@@ -140,11 +144,13 @@ class HandoffService : Service() {
                     control,
                     s,
                     now = { System.currentTimeMillis() / 1000 },
-                    send = { f -> send(household.encode(f), f) },
+                    transmit = { f, route -> send(household.encode(f), f, route) },
                     moved = { d, to -> movedNotification(d, to) },
                     names = store.names(),
                     nameLearned = store::learn,
                     log = { Log.d(TAG, it) },
+                    relay = relayT != null,
+                    relayAlways = store.relayAlways,
                 )
             agent = a
             agent0.value = a
@@ -162,12 +168,12 @@ class HandoffService : Service() {
     private fun send(
         bytes: ByteArray,
         f: Frame,
+        route: Route,
     ) {
         // HELLO doesn't fit a BLE advertisement: its NAME parts go there instead, and only there.
-        if (f.type != Type.NAME) {
-            lan?.send(bytes)
-            relay?.send(bytes)
-        }
+        if (f.type != Type.NAME && route != Route.LOCAL) relay?.send(bytes)
+        if (route == Route.RELAY) return
+        if (f.type != Type.NAME) lan?.send(bytes)
         if (f.type != Type.HELLO) ble?.send(bytes)
     }
 

@@ -67,6 +67,18 @@ interface Control {
     )
 }
 
+/** Where a frame goes. */
+enum class Route {
+    /** BLE and the local network. */
+    LOCAL,
+
+    /** Those and the relay: some host wasn't heard locally lately (docs/protocol.md "Relay"). */
+    EVERYWHERE,
+
+    /** The relay only: a claim nobody answered locally. */
+    RELAY,
+}
+
 /**
  * The behaviour of docs/protocol.md for one host. Every method must be called from [scope], which must run one
  * thing at a time (the main thread, or a dispatcher limited to one thread).
@@ -78,11 +90,15 @@ class Agent(
     private val control: Control,
     private val scope: CoroutineScope,
     private val now: () -> Long,
-    private val send: (Frame) -> Unit,
+    private val transmit: (Frame, Route) -> Unit,
     private val moved: (device: LocalDevice, to: String) -> Unit,
     names: Map<Int, String>,
     private val nameLearned: (sender: Int, name: String) -> Unit,
     private val log: (String) -> Unit = {},
+    /** Whether a relay is set: a claim nobody answers locally goes through it. */
+    private val relay: Boolean = false,
+    /** Every frame through the relay too, whoever was heard. */
+    private val relayAlways: Boolean = false,
 ) {
     private val inbox = Inbox(self, now)
     private val assembler = NameAssembler(now)
@@ -97,6 +113,9 @@ class Agent(
     private val moving = HashSet<String>()
     private val names = HashMap(names)
     private val helloSent = HashMap<Int, Long>()
+
+    /** When each host was last heard other than through the relay. */
+    private val heardLocally = HashMap<Int, Long>()
     private val state0 = MutableStateFlow<List<DeviceState>>(emptyList())
 
     val state: StateFlow<List<DeviceState>> = state0.asStateFlow()
@@ -130,8 +149,14 @@ class Agent(
         }
     }
 
-    fun receive(bytes: ByteArray) {
+    /** A frame from a transport; [viaRelay] when it came through the relay. */
+    fun receive(
+        bytes: ByteArray,
+        viaRelay: Boolean = false,
+    ) {
         val f = household.decode(bytes) ?: return
+        // Every copy counts, the first one or not: the host is reachable without the relay.
+        if (!viaRelay && f.sender != self) heardLocally[f.sender] = now()
         if (!inbox.accept(f)) return
         log("in  $f")
         handle(f)
@@ -172,8 +197,18 @@ class Agent(
                 val holder = holders[id]
                 val released = CompletableDeferred<Unit>()
                 waiting[id] = released
-                send(frame(Type.CLAIM, id))
-                if (holder != null) withTimeoutOrNull(RELEASE_WAIT_MS) { released.await() }
+                val relayed = send(frame(Type.CLAIM, id))
+                // A holder that may be out of reach of BLE and the network gets the claim through the relay too.
+                val limit = if (holder != null) RELEASE_WAIT_MS else RELEASE_WAIT_UNKNOWN_MS
+                val answered = withTimeoutOrNull(ESCALATE_MS) { released.await() } != null
+                if (!answered) {
+                    if (!relayed && relay) {
+                        transmit(frame(Type.CLAIM, id), Route.RELAY)
+                        withTimeoutOrNull(limit) { released.await() }
+                    } else {
+                        withTimeoutOrNull(limit - ESCALATE_MS) { released.await() }
+                    }
+                }
                 waiting.remove(id)
                 repeat(CONNECT_ATTEMPTS) { attempt ->
                     if (attempt > 0) delay(RETRY_MS)
@@ -287,6 +322,24 @@ class Agent(
         scope.launch { control.refuse(mac, false) }
     }
 
+    /**
+     * The relay is the last resort: needed when some known host (named, or holding a device) wasn't heard over BLE or
+     * the network lately, or no host is known yet.
+     */
+    private fun needsRelay(): Boolean {
+        if (relayAlways) return true
+        val others = names.keys + holders.values
+        val t = now()
+        return others.isEmpty() || others.any { t - (heardLocally[it] ?: Long.MIN_VALUE / 2) >= HEARD_LOCALLY_S }
+    }
+
+    /** Sends a frame on every transport, the relay only when needed. True when it went through the relay. */
+    private fun send(f: Frame): Boolean {
+        val everywhere = relay && needsRelay()
+        transmit(f, if (everywhere) Route.EVERYWHERE else Route.LOCAL)
+        return everywhere
+    }
+
     private fun nameOf(sender: Int) = names[sender] ?: "another device"
 
     private fun frame(
@@ -318,6 +371,15 @@ class Agent(
 
     companion object {
         const val RELEASE_WAIT_MS = 3_000L
+
+        /** How long to wait for a RELEASED when no host is known to hold the device: one not heard of may answer. */
+        const val RELEASE_WAIT_UNKNOWN_MS = 1_000L
+
+        /** A claim with no RELEASED this soon goes through the relay as well. */
+        const val ESCALATE_MS = 700L
+
+        /** A host heard over BLE or the network this recently (seconds) is reachable without the relay. */
+        const val HEARD_LOCALLY_S = 600L
         const val CONNECT_ATTEMPTS = 4
         const val RETRY_MS = 2_000L
         const val CONNECT_WAIT_MS = 8_000L

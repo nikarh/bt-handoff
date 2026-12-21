@@ -49,6 +49,23 @@ class FrameTest {
     }
 
     @Test
+    fun relayMessage() {
+        assertEquals("3e0d12cc10d7f4ff0e74f025208a1d4f0b023ba4d723ff766ce89e547755156a", Household.hex(h.relayKey))
+        val vector = "QkJCQkJCQkJCQkJCrorVxZO1Fb2Ek542BYmMK96RqJkNK0_Xa7CfTCDCXnZDxB3fyw1Y"
+        val claim = unhex(claimHex)
+        assertEquals(vector, h.sealRelay(claim, ByteArray(12) { 0x42 }))
+        assertEquals(claimHex, Household.hex(h.openRelay(vector)!!))
+        val other = h.sealRelay(claim)
+        assertTrue(other != h.sealRelay(claim))
+        assertEquals(claimHex, Household.hex(h.openRelay(other)!!))
+        // Not this household's, changed on the way, or not a message at all.
+        assertNull(Household(ByteArray(32)).openRelay(vector))
+        assertNull(h.openRelay(vector.replaceRange(20, 21, if (vector[20] == 'A') "B" else "A")))
+        assertNull(h.openRelay("txERIjNEZVPxAAd1x5qFEcvgoseUM_o"))
+        assertNull(h.openRelay("not base64!"))
+    }
+
+    @Test
     fun hello() {
         val f = Frame(Type.HELLO, sender, 1700000000, 8, 0, "laptop")
         assertEquals(helloHex, Household.hex(h.encode(f)))

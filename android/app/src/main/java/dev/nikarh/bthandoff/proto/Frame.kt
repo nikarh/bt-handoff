@@ -3,7 +3,9 @@ package dev.nikarh.bthandoff.proto
 import java.nio.ByteBuffer
 import java.security.SecureRandom
 import java.util.Base64
+import javax.crypto.Cipher
 import javax.crypto.Mac
+import javax.crypto.spec.GCMParameterSpec
 import javax.crypto.spec.SecretKeySpec
 
 /** Frame types (docs/protocol.md). */
@@ -49,10 +51,34 @@ class Household(
     private val frameKey = hmac(key, "bt-handoff frame v1".toByteArray())
     private val deviceKey = key.copyOf()
 
+    /** The key of relay messages (docs/protocol.md "Relay"): the relay only passes them on, so it can't read them. */
+    val relayKey: ByteArray = hmac(key, "bt-handoff relay v1".toByteArray())
+
     /** The relay topic: "bth-" and 12 bytes in hex. */
     val topic: String = "bth-" + hex(hmac(key, "bt-handoff topic v1".toByteArray()).copyOf(12))
 
     fun deviceId(mac: String): Int = ByteBuffer.wrap(hmac(deviceKey, "bt-handoff device v1${mac.uppercase()}".toByteArray())).int
+
+    /** A frame as a relay message: unpadded base64url of a nonce and AES-256-GCM of the frame, with its tag. */
+    fun sealRelay(
+        frame: ByteArray,
+        nonce: ByteArray = ByteArray(NONCE).also { SecureRandom().nextBytes(it) },
+    ): String {
+        val c = Cipher.getInstance("AES/GCM/NoPadding")
+        c.init(Cipher.ENCRYPT_MODE, SecretKeySpec(relayKey, "AES"), GCMParameterSpec(GCM_TAG * 8, nonce))
+        return Base64.getUrlEncoder().withoutPadding().encodeToString(nonce + c.doFinal(frame))
+    }
+
+    /** The frame in a relay message, or null when it isn't one of this household's. */
+    fun openRelay(text: String): ByteArray? {
+        val b = runCatching { Base64.getUrlDecoder().decode(text.trim()) }.getOrNull() ?: return null
+        if (b.size < NONCE + GCM_TAG) return null
+        return runCatching {
+            val c = Cipher.getInstance("AES/GCM/NoPadding")
+            c.init(Cipher.DECRYPT_MODE, SecretKeySpec(relayKey, "AES"), GCMParameterSpec(GCM_TAG * 8, b, 0, NONCE))
+            c.doFinal(b, NONCE, b.size - NONCE)
+        }.getOrNull()
+    }
 
     fun encode(f: Frame): ByteArray {
         val payload =
@@ -104,6 +130,8 @@ class Household(
         const val HEADER = 15
         const val TAG = 8
         const val MAX_NAME = 32
+        const val NONCE = 12
+        const val GCM_TAG = 16
 
         /** The key from unpadded (or padded) base64url, or null. */
         fun parseKey(s: String): ByteArray? =
