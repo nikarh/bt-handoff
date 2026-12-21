@@ -100,8 +100,10 @@ class Registry(
 
     fun stop() {
         runCatching { ctx.unregisterReceiver(receiver) }
-        for ((p, proxy) in proxies) runCatching { adapter?.closeProfileProxy(p, proxy) }
+        // Closing a proxy calls onServiceDisconnected, which removes it from the map: close a copy.
+        val all = proxies.toMap()
         proxies.clear()
+        for ((p, proxy) in all) runCatching { adapter?.closeProfileProxy(p, proxy) }
     }
 
     fun devices(): List<LocalDevice> =
