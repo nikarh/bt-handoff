@@ -68,6 +68,18 @@ pub fn open(secret: &[u8; 32], value: &[u8]) -> Option<[u8; 32]> {
     Some(key)
 }
 
+/// A QR code as JSON for a UI to draw: `{"qr": ["0110…", …]}`, one string per row, `1` for dark.
+pub fn qr_json(text: &str) -> Result<String, String> {
+    let code = qrcode::QrCode::new(text.as_bytes()).map_err(|e| e.to_string())?;
+    let width = code.width();
+    let colors = code.to_colors();
+    let rows: Vec<String> = colors
+        .chunks(width)
+        .map(|row| row.iter().map(|c| if *c == qrcode::Color::Dark { '1' } else { '0' }).collect())
+        .collect();
+    Ok(serde_json::json!({ "qr": rows }).to_string())
+}
+
 /// A QR code for the terminal, two rows of modules per line.
 pub fn render_qr(text: &str) -> Result<String, String> {
     use qrcode::render::unicode::Dense1x2;

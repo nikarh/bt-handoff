@@ -21,6 +21,8 @@ pub enum Request {
     Take {
         device: String,
     },
+    /// A reply now and again whenever something changes, until the client goes away.
+    Watch,
 }
 
 #[derive(Debug, Default, Serialize, Deserialize)]
@@ -32,6 +34,9 @@ pub struct Reply {
     pub error: Option<String>,
     #[serde(default, skip_serializing_if = "Option::is_none")]
     pub devices: Option<Vec<Listed>>,
+    /// This host's name.
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    pub name: Option<String>,
 }
 
 /// A device as the client sees it.
@@ -69,6 +74,10 @@ async fn client(stream: UnixStream, agent: Arc<Agent>) {
     let (read, mut write) = stream.into_split();
     let mut lines = BufReader::new(read).lines();
     while let Ok(Some(line)) = lines.next_line().await {
+        if let Ok(Request::Watch) = serde_json::from_str::<Request>(&line) {
+            watch(&mut write, &agent).await;
+            return;
+        }
         let reply = match serde_json::from_str::<Request>(&line) {
             Ok(Request::List { ask }) => Reply {
                 ok: true,
@@ -79,6 +88,7 @@ async fn client(stream: UnixStream, agent: Arc<Agent>) {
                 Ok(m) => Reply { ok: true, message: Some(m), ..Reply::default() },
                 Err(e) => Reply { ok: false, error: Some(e), ..Reply::default() },
             },
+            Ok(Request::Watch) => continue,
             Err(e) => Reply { ok: false, error: Some(format!("bad request: {e}")), ..Reply::default() },
         };
         let Ok(mut out) = serde_json::to_vec(&reply) else { return };
@@ -86,6 +96,29 @@ async fn client(stream: UnixStream, agent: Arc<Agent>) {
         if write.write_all(&out).await.is_err() {
             return;
         }
+    }
+}
+
+async fn watch(write: &mut tokio::net::unix::OwnedWriteHalf, agent: &Agent) {
+    let mut changes = agent.subscribe();
+    let asking = agent.ask();
+    asking.await;
+    loop {
+        let reply = Reply {
+            ok: true,
+            name: Some(agent.name().to_owned()),
+            devices: Some(agent.list(false).await.into_iter().map(Listed::from).collect()),
+            ..Reply::default()
+        };
+        let Ok(mut out) = serde_json::to_vec(&reply) else { return };
+        out.push(b'\n');
+        if write.write_all(&out).await.is_err() {
+            return;
+        }
+        // Settles a burst of changes into one reply; repeats now and then so a client sees the daemon is alive.
+        let _ = tokio::time::timeout(std::time::Duration::from_secs(30), changes.changed()).await;
+        tokio::time::sleep(std::time::Duration::from_millis(200)).await;
+        changes.mark_unchanged();
     }
 }
 

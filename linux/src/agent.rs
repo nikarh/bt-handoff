@@ -6,7 +6,7 @@ use std::sync::{Arc, Mutex, MutexGuard};
 use std::time::{Duration, Instant};
 
 use serde::Serialize;
-use tokio::sync::broadcast;
+use tokio::sync::{broadcast, watch};
 
 use crate::bluez::{Bluez, Device};
 use crate::config::{BleScan, Config, State, hex};
@@ -37,6 +37,8 @@ pub struct Agent {
     lan: Option<Arc<Lan>>,
     relay: Option<Relay>,
     frames: broadcast::Sender<Frame>,
+    /// Bumped whenever what `list` shows may have changed.
+    changed: watch::Sender<u64>,
     state_path: PathBuf,
     inner: Mutex<Inner>,
 }
@@ -77,6 +79,7 @@ impl Agent {
         let mut state = state;
         let me = state.sender();
         let (frames, _) = broadcast::channel(64);
+        let (changed, _) = watch::channel(0);
         Arc::new(Self {
             cfg,
             me,
@@ -85,6 +88,7 @@ impl Agent {
             lan,
             relay,
             frames,
+            changed,
             state_path,
             inner: Mutex::new(Inner {
                 seq: 0,
@@ -101,6 +105,24 @@ impl Agent {
 
     fn lock(&self) -> MutexGuard<'_, Inner> {
         self.inner.lock().unwrap_or_else(std::sync::PoisonError::into_inner)
+    }
+
+    pub fn name(&self) -> &str {
+        &self.cfg.name
+    }
+
+    pub fn subscribe(&self) -> watch::Receiver<u64> {
+        self.changed.subscribe()
+    }
+
+    fn bump(&self) {
+        self.changed.send_modify(|n| *n = n.wrapping_add(1));
+    }
+
+    /// Asks the other hosts which devices they hold; their answers come in as they arrive.
+    pub async fn ask(&self) {
+        self.scan_for(Duration::from_secs(10)).await;
+        self.send(Kind::Where, NO_DEVICE).await;
     }
 
     fn save(&self) {
@@ -311,6 +333,7 @@ impl Agent {
             self.hello_to(frame.sender).await;
         }
         let _ = self.frames.send(frame);
+        self.bump();
     }
 
     async fn on_held(&self, frame: &Frame) {
@@ -350,6 +373,7 @@ impl Agent {
         }
         self.send(Kind::Released, frame.device).await;
         notify(&d, &format!("Moved to {to}"));
+        self.bump();
     }
 
     pub async fn on_connected(&self, path: &str, connected: bool) {
@@ -362,6 +386,7 @@ impl Agent {
             tracing::info!("{} disconnected", d.name);
             self.send(Kind::Released, id).await;
         }
+        self.bump();
         self.update_scan().await;
     }
 
@@ -405,13 +430,16 @@ impl Agent {
         let wait = async {
             while let Ok(f) = frames.recv().await {
                 if f.kind == Kind::Released && f.device == id && holder.is_none_or(|h| h == f.sender) {
-                    return;
+                    return Some(f.sender);
                 }
             }
+            None
         };
-        let released = tokio::time::timeout(if holder.is_some() { RELEASE_WAIT } else { RELEASE_WAIT_UNKNOWN }, wait)
+        let releaser = tokio::time::timeout(if holder.is_some() { RELEASE_WAIT } else { RELEASE_WAIT_UNKNOWN }, wait)
             .await
-            .is_ok();
+            .ok()
+            .flatten();
+        let released = releaser.is_some();
         tracing::info!(
             "taking {}: {}",
             d.name,
@@ -427,7 +455,11 @@ impl Agent {
         let mut last = String::new();
         for attempt in 1..=tries {
             match self.bluez.connect(&d.path).await {
-                Ok(()) => return Ok(format!("{} is here", d.name)),
+                Ok(()) => {
+                    let from = releaser.or(holder).map(|s| self.name_of(s));
+                    notify(d, &from.map_or_else(|| "Connected".to_owned(), |h| format!("Connected · moved from {h}")));
+                    return Ok(format!("{} is here", d.name));
+                }
                 Err(e) => {
                     last = e.to_string();
                     tracing::info!("connecting {} (try {attempt}): {last}", d.name);

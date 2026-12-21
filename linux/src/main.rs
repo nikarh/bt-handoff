@@ -21,8 +21,9 @@ Usage:
   bt-handoff daemon              run the agent (a systemd user service)
   bt-handoff init [--key KEY]    write the configuration: a new household key, or join one
   bt-handoff key                 print the household key, to give to another host
-  bt-handoff pair                show the household key as a QR code, for a phone to scan
-  bt-handoff join                show a join code; a phone of the household scans it and hands the key over
+  bt-handoff pair [--json]       show the household key as a QR code, for a phone to scan
+  bt-handoff join [--json]       show a join code; a phone of the household scans it and hands the key over
+  bt-handoff watch               where the devices are, as JSON lines, again whenever it changes (for a UI)
   bt-handoff list                where each paired audio and input device is
   bt-handoff take DEVICE         move a device here (address, name, or part of the name)
   bt-handoff menu                pick a device to move here (rofi)
@@ -54,8 +55,9 @@ fn main() -> ExitCode {
         "daemon" => rt.block_on(daemon()),
         "init" => init(args.opt_value_from_str::<_, String>("--key").ok().flatten().as_deref()),
         "key" => key(),
-        "pair" => pair(),
-        "join" => rt.block_on(join()),
+        "pair" => pair(args.contains("--json")),
+        "join" => rt.block_on(join(args.contains("--json"))),
+        "watch" => rt.block_on(watch()),
         "list" => rt.block_on(list()),
         "take" => match args.free_from_str::<String>() {
             Ok(device) => rt.block_on(take(&device)),
@@ -100,14 +102,30 @@ fn read_key() -> Result<String, String> {
     Ok(key.trim().to_owned())
 }
 
-fn pair() -> Result<(), String> {
+fn pair(json: bool) -> Result<(), String> {
     let key = read_key()?;
+    if json {
+        out(&pairing::qr_json(&pairing::key_qr_text(&key))?);
+        return Ok(());
+    }
     out(&pairing::render_qr(&pairing::key_qr_text(&key))?);
     out("Scan it in BT handoff on the phone (Settings → Scan QR). It holds the household key: don't share it.");
     Ok(())
 }
 
-async fn join() -> Result<(), String> {
+async fn join(json: bool) -> Result<(), String> {
+    let result = join_inner(json).await;
+    if json {
+        out(&match &result {
+            Ok(()) => serde_json::json!({ "joined": true }),
+            Err(e) => serde_json::json!({ "error": e }),
+        }
+        .to_string());
+    }
+    result
+}
+
+async fn join_inner(json: bool) -> Result<(), String> {
     let path = config::config_path();
     if path.exists() {
         return Err(format!(
@@ -117,18 +135,26 @@ async fn join() -> Result<(), String> {
     }
     let mut secret = [0u8; 32];
     getrandom::fill(&mut secret).map_err(|e| format!("random: {e}"))?;
-    out(&pairing::render_qr(&pairing::join_qr_text(&secret))?);
-    out("Scan it in BT handoff on a phone of the household (Settings → Scan QR), near this computer. Waiting…");
+    if json {
+        out(&pairing::qr_json(&pairing::join_qr_text(&secret))?);
+    } else {
+        out(&pairing::render_qr(&pairing::join_qr_text(&secret))?);
+        out("Scan it in BT handoff on a phone of the household (Settings → Scan QR), near this computer. Waiting…");
+    }
     let key = pairing::receive_key(secret, Duration::from_secs(600)).await?;
     config::Config::init(&path, Some(&protocol::to_text(&key))).map_err(|e| e.to_string())?;
-    out(&format!("Joined: wrote {}", path.display()));
+    if !json {
+        out(&format!("Joined: wrote {}", path.display()));
+    }
     let enabled = std::process::Command::new("systemctl")
         .args(["--user", "--quiet", "is-enabled", "bt-handoff.service"])
         .status()
         .is_ok_and(|s| s.success());
     if enabled {
         let _ = std::process::Command::new("systemctl").args(["--user", "restart", "bt-handoff.service"]).status();
-        out("Restarted the bt-handoff service.");
+        if !json {
+            out("Restarted the bt-handoff service.");
+        }
     }
     Ok(())
 }
@@ -163,6 +189,32 @@ async fn take(device: &str) -> Result<(), String> {
     }
 }
 
+/// Streams the daemon's view as JSON lines. Without a configuration: `{"state":"unconfigured"}`; with the daemon
+/// down: `{"state":"stopped"}` and a failure, so a UI may try again.
+async fn watch() -> Result<(), String> {
+    use tokio::io::{AsyncBufReadExt as _, AsyncWriteExt as _};
+    if !config::config_path().exists() {
+        out(r#"{"state":"unconfigured"}"#);
+        return Ok(());
+    }
+    let Ok(stream) = tokio::net::UnixStream::connect(config::socket_path()).await else {
+        out(r#"{"state":"stopped"}"#);
+        return Err("the daemon isn't running".to_owned());
+    };
+    let (read, mut write) = stream.into_split();
+    write.write_all(b"{\"cmd\":\"watch\"}\n").await.map_err(|e| e.to_string())?;
+    let mut lines = tokio::io::BufReader::new(read).lines();
+    while let Some(line) = lines.next_line().await.map_err(|e| e.to_string())? {
+        let Ok(mut value) = serde_json::from_str::<serde_json::Value>(&line) else { continue };
+        if let Some(map) = value.as_object_mut() {
+            map.insert("state".to_owned(), "ready".into());
+        }
+        out(&value.to_string());
+    }
+    out(r#"{"state":"stopped"}"#);
+    Err("the daemon went away".to_owned())
+}
+
 async fn menu() -> Result<(), String> {
     let devices = devices(true).await?;
     let lines: Vec<String> = devices.iter().map(|d| format!("{}  —  {}", d.name, describe(d))).collect();
@@ -180,13 +232,12 @@ async fn menu() -> Result<(), String> {
         return Ok(());
     };
     let Some(d) = devices.get(index) else { return Ok(()) };
+    // The daemon says when it worked; a failure is said here.
     let result = take(&d.mac).await;
-    let (summary, body) = match &result {
-        Ok(()) => (d.name.clone(), "Here now".to_owned()),
-        Err(e) => (d.name.clone(), e.clone()),
-    };
-    let _ =
-        std::process::Command::new("notify-send").args(["-a", "bt-handoff", "-i", &d.icon, &summary, &body]).status();
+    if let Err(e) = &result {
+        let _ =
+            std::process::Command::new("notify-send").args(["-a", "bt-handoff", "-i", &d.icon, &d.name, e]).status();
+    }
     result
 }
 
