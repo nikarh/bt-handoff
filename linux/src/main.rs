@@ -1,5 +1,8 @@
 //! bt-handoff: move Bluetooth devices between your own hosts with one command.
 
+#[cfg(not(any(feature = "ring", feature = "openssl")))]
+compile_error!("bt-handoff needs a crypto backend: the default feature `ring`, or `openssl`");
+
 mod agent;
 mod bluez;
 mod config;
@@ -282,6 +285,7 @@ const fn install_tls_provider() {}
 fn log_filter() -> tracing_subscriber::filter::Targets {
     std::env::var("RUST_LOG")
         .ok()
+        .filter(|v| !v.trim().is_empty())
         .and_then(|v| v.parse().ok())
         .unwrap_or_else(|| tracing_subscriber::filter::Targets::new().with_default(tracing::Level::INFO))
 }

@@ -74,6 +74,6 @@ strip = true
 # One unit and whole-program LTO: the same code at half the size (zbus' and tokio's generics merged and pruned).
 codegen-units = 1
 lto = "fat"
-# Nothing catches a panic (the code has no unwrap, expect or indexing): a panic ends the daemon, and systemd starts
-# it again (Restart=on-failure), rather than leaving a dead relay thread or task behind.
+# A panic (the code has no unwrap, expect or indexing) ends the daemon, and systemd starts it again 5 s later
+# (Restart=on-failure), rather than ending only its tokio task or the relay thread and leaving the rest half working.
 panic = "abort"
