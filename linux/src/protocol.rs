@@ -18,6 +18,10 @@ const TAG: usize = 8;
 /// How far a frame's time may be from ours.
 pub const MAX_SKEW_SECS: u64 = 60;
 pub const MAX_NAME: usize = 32;
+/// Name bytes in one NAME frame: three in the device field, four as payload.
+const NAME_PART: usize = 7;
+/// How long the parts of a name are waited for.
+const NAME_WAIT: Duration = Duration::from_secs(30);
 
 pub type DeviceId = [u8; 4];
 pub type SenderId = [u8; 4];
@@ -30,6 +34,7 @@ pub enum Kind {
     Where = 3,
     Held = 4,
     Hello = 5,
+    Name = 6,
 }
 
 impl Kind {
@@ -40,6 +45,7 @@ impl Kind {
             3 => Self::Where,
             4 => Self::Held,
             5 => Self::Hello,
+            6 => Self::Name,
             _ => return None,
         })
     }
@@ -160,6 +166,73 @@ impl Keys {
     }
 }
 
+/// A name cut to `MAX_NAME` bytes, on a character boundary.
+pub fn short_name(name: &str) -> &str {
+    let mut end = name.len().min(MAX_NAME);
+    while !name.is_char_boundary(end) {
+        end -= 1;
+    }
+    name.get(..end).unwrap_or_default()
+}
+
+/// The device field and payload of each NAME frame that carries `name` over BLE. All parts of one name are sent with
+/// the same time, which is what ties them together.
+pub fn name_parts(name: &str) -> Vec<(DeviceId, Vec<u8>)> {
+    let bytes = short_name(name).as_bytes();
+    let chunks: Vec<&[u8]> = if bytes.is_empty() { vec![&[]] } else { bytes.chunks(NAME_PART).collect() };
+    let count = chunks.len();
+    chunks
+        .into_iter()
+        .enumerate()
+        .map(|(i, chunk)| {
+            let mut device = [0; 4];
+            // At most 5 parts: both fit in a nibble
+            device[0] = u8::try_from((i << 4) | (count - 1)).unwrap_or_default();
+            let (head, payload) = chunk.split_at(chunk.len().min(3));
+            device.get_mut(1..=head.len()).unwrap_or_default().copy_from_slice(head);
+            (device, payload.to_vec())
+        })
+        .collect()
+}
+
+/// The parts of one name that came so far, by index, and when the first did.
+type Partial = (Instant, Vec<Option<Vec<u8>>>);
+
+/// Puts names together from their NAME parts.
+#[derive(Default)]
+pub struct Names {
+    partial: HashMap<(SenderId, u32), Partial>,
+}
+
+impl Names {
+    /// Takes a NAME frame; gives the name once all its parts are in.
+    pub fn add(&mut self, f: &Frame) -> Option<String> {
+        self.partial.retain(|_, (t, _)| t.elapsed() < NAME_WAIT);
+        let [head, a, b, c] = f.device;
+        let index = usize::from(head >> 4);
+        let count = usize::from(head & 0x0F) + 1;
+        if index >= count || count * NAME_PART > MAX_NAME + NAME_PART || f.payload.len() > NAME_PART - 3 {
+            return None;
+        }
+        let entry = self.partial.entry((f.sender, f.time)).or_insert_with(|| (Instant::now(), vec![None; count]));
+        if entry.1.len() != count {
+            return None;
+        }
+        let mut part = vec![a, b, c];
+        part.extend_from_slice(&f.payload);
+        *entry.1.get_mut(index)? = Some(part);
+        if entry.1.iter().any(Option::is_none) {
+            return None;
+        }
+        let (_, parts) = self.partial.remove(&(f.sender, f.time))?;
+        let mut bytes: Vec<u8> = parts.into_iter().flatten().flatten().collect();
+        while bytes.last() == Some(&0) {
+            bytes.pop();
+        }
+        Some(String::from_utf8_lossy(&bytes).trim().to_owned())
+    }
+}
+
 /// Text form of a frame for the relay.
 pub fn to_text(frame: &[u8]) -> String {
     URL_SAFE_NO_PAD.encode(frame)
@@ -231,6 +304,49 @@ mod tests {
         let bytes = k.encode(&hello);
         assert_eq!(hex(&bytes), "b715112233446553f10008000000006c6170746f70153b3c6c48e7bac3");
         assert_eq!(k.decode(&bytes), Ok(hello));
+    }
+
+    #[test]
+    fn names() {
+        let k = keys();
+        let parts = name_parts("OnePlus 8T");
+        let frames: Vec<Frame> = parts
+            .into_iter()
+            .enumerate()
+            .map(|(i, (device, payload))| Frame {
+                kind: Kind::Name,
+                sender: [0x11, 0x22, 0x33, 0x44],
+                time: 1_700_000_000,
+                seq: 9 + u8::try_from(i).unwrap(),
+                device,
+                payload,
+            })
+            .collect();
+        let hexes: Vec<String> = frames.iter().map(|f| hex(&k.encode(f))).collect();
+        assert_eq!(
+            hexes,
+            [
+                "b716112233446553f10009014f6e65506c75734478752af5fed56e",
+                "b716112233446553f1000a11203854f4f39e5fde51c62f"
+            ]
+        );
+        let mut names = Names::default();
+        assert_eq!(names.add(&frames[1]), None);
+        assert_eq!(names.add(&frames[0]), Some("OnePlus 8T".to_owned()));
+        for bytes in &hexes {
+            assert!(bytes.len() / 2 <= 27, "fits a legacy advert");
+        }
+        // Short, long and multibyte names come back whole, or cut at 32 bytes on a character boundary
+        for name in ["", "a", "laptop", "1234567", "12345678", "Ноутбук на кухне", &"x".repeat(40)] {
+            let mut names = Names::default();
+            let mut got = None;
+            for (i, (device, payload)) in name_parts(name).into_iter().enumerate().rev() {
+                let seq = u8::try_from(i).unwrap();
+                got = names.add(&Frame { kind: Kind::Name, sender: [1; 4], time: 5, seq, device, payload });
+            }
+            assert_eq!(got.as_deref(), Some(short_name(name)), "{name}");
+        }
+        assert_eq!(short_name("Ноутбук на кухне").len(), 30);
     }
 
     #[test]

@@ -52,6 +52,8 @@ struct Inner {
     /// Devices given away, by path: refused until then.
     given_away: HashMap<String, Instant>,
     hello_sent: HashMap<SenderId, Instant>,
+    /// Names coming over BLE in parts.
+    names: protocol::Names,
     scan_until: Option<Instant>,
     scanning: bool,
 }
@@ -97,6 +99,7 @@ impl Agent {
                 holders: HashMap::new(),
                 given_away: HashMap::new(),
                 hello_sent: HashMap::new(),
+                names: protocol::Names::default(),
                 scan_until: None,
                 scanning: false,
             }),
@@ -147,37 +150,37 @@ impl Agent {
         self.lock().state.names.get(&key).cloned().unwrap_or_else(|| format!("host {key}"))
     }
 
-    async fn send(&self, kind: Kind, device: DeviceId) {
-        let payload = if kind == Kind::Hello {
-            let mut name = self.cfg.name.clone();
-            while name.len() > protocol::MAX_NAME {
-                name.pop();
-            }
-            name.into_bytes()
-        } else {
-            Vec::new()
-        };
-        let frame = {
+    fn frame(&self, kind: Kind, time: u32, device: DeviceId, payload: Vec<u8>) -> Vec<u8> {
+        let seq = {
             let mut inner = self.lock();
             inner.seq = inner.seq.wrapping_add(1);
-            Frame {
-                kind,
-                sender: self.me,
-                time: u32::try_from(protocol::now_secs()).unwrap_or(u32::MAX),
-                seq: inner.seq,
-                device,
-                payload,
-            }
+            inner.seq
         };
+        self.cfg.keys.encode(&Frame { kind, sender: self.me, time, seq, device, payload })
+    }
+
+    /// Sends a frame on every transport. HELLO goes over BLE as NAME parts, as it doesn't fit one advertisement.
+    async fn send(&self, kind: Kind, device: DeviceId) {
         tracing::debug!("send {kind:?} {}", hex(&device));
-        let bytes = self.cfg.keys.encode(&frame);
+        let time = u32::try_from(protocol::now_secs()).unwrap_or(u32::MAX);
+        let payload =
+            if kind == Kind::Hello { protocol::short_name(&self.cfg.name).as_bytes().to_vec() } else { vec![] };
+        let bytes = self.frame(kind, time, device, payload);
         if let Some(lan) = &self.lan {
             lan.send(&bytes).await;
         }
         if let Some(relay) = &self.relay {
             relay.send(&bytes);
         }
-        if kind != Kind::Hello {
+        let adverts = if kind == Kind::Hello {
+            protocol::name_parts(&self.cfg.name)
+                .into_iter()
+                .map(|(device, payload)| self.frame(Kind::Name, time, device, payload))
+                .collect()
+        } else {
+            vec![bytes]
+        };
+        for bytes in adverts {
             let bluez = self.bluez.clone();
             let adapter = self.adapter.clone();
             tokio::spawn(async move {
@@ -186,6 +189,20 @@ impl Agent {
                 }
             });
         }
+    }
+
+    /// A host told its name: remembered, and answered with ours (at most once a minute), as it may not know it.
+    async fn learn(&self, sender: SenderId, name: String) {
+        let changed = {
+            let mut inner = self.lock();
+            let old = inner.state.names.insert(hex(&sender), name.clone());
+            old.as_deref() != Some(name.as_str())
+        };
+        if changed {
+            tracing::info!("host {} is {name}", hex(&sender));
+            self.save();
+        }
+        self.hello_to(sender).await;
     }
 
     /// Says hello to a host, at most once a minute.
@@ -301,15 +318,12 @@ impl Agent {
         match frame.kind {
             Kind::Hello => {
                 let name = String::from_utf8_lossy(&frame.payload).trim().to_owned();
-                let changed = {
-                    let mut inner = self.lock();
-                    let old = inner.state.names.insert(hex(&frame.sender), name.clone());
-                    old.as_deref() != Some(name.as_str())
-                };
-                if changed {
-                    tracing::info!("host {} is {name}", hex(&frame.sender));
-                    self.save();
-                    self.hello_to(frame.sender).await;
+                self.learn(frame.sender, name).await;
+            }
+            Kind::Name => {
+                let name = self.lock().names.add(&frame);
+                if let Some(name) = name {
+                    self.learn(frame.sender, name).await;
                 }
             }
             Kind::Held => self.on_held(&frame).await,
@@ -329,7 +343,7 @@ impl Agent {
             }
             Kind::Claim => self.on_claim(&frame).await,
         }
-        if !known && frame.kind != Kind::Hello {
+        if !known && !matches!(frame.kind, Kind::Hello | Kind::Name) {
             self.hello_to(frame.sender).await;
         }
         let _ = self.frames.send(frame);
@@ -405,7 +419,10 @@ impl Agent {
                     None
                 } else {
                     let h = self.lock().holders.get(&id).filter(|(_, t)| t.elapsed() < HELD_FRESH).map(|(s, _)| *s);
-                    h.map(|s| self.name_of(s))
+                    // A host not named yet is still somewhere else: its id means nothing to the user
+                    h.map(|s| {
+                        self.lock().state.names.get(&hex(&s)).cloned().unwrap_or_else(|| "another device".to_owned())
+                    })
                 };
                 ListedDevice { mac: d.mac, name: d.name, icon: d.icon, here: d.connected, holder }
             })

@@ -30,7 +30,7 @@ The same bytes on every transport:
 | 6 | 4 | time, unix seconds, big endian |
 | 10 | 1 | sequence number, per sender, wrapping |
 | 11 | 4 | device id (zeros when the type has no device) |
-| 15 | n | payload (HELLO only) |
+| 15 | n | payload (HELLO and NAME only) |
 | 15+n | 8 | tag: `H(frame key, bytes 0 .. 15+n)[0..8]` |
 
 Types:
@@ -42,6 +42,19 @@ Types:
 | 3 | WHERE | yes, or zeros for all | who holds this device? |
 | 4 | HELD | yes | the sender holds the device (on connecting, and in reply to WHERE) |
 | 5 | HELLO | zeros | payload: the sender's display name, UTF-8, at most 32 bytes |
+| 6 | NAME | a part | a part of the sender's name, for BLE: see below |
+
+**NAME.** A HELLO doesn't fit a legacy BLE advertisement, so over BLE the name goes in parts of 7 bytes. The name is
+first cut to 32 bytes on a character boundary; an empty name is one part with no bytes. For part `i` of `n` (at
+most 5):
+
+- device field: byte 0 = `i << 4 | (n - 1)`; bytes 1–3 = the part's first 3 bytes, zero-padded when it is shorter;
+- payload: the rest of the part, 0–4 bytes;
+- every part of one name has the same time, which ties them together, and its own sequence number.
+
+A receiver collects parts by (sender, time) and drops what isn't complete after 30 s. When all `n` are in, the
+name is their bytes in order, from bytes 1–3 of the device field and then the payload, with trailing zero bytes
+removed. It counts as a HELLO from that sender.
 
 A receiver drops a frame when the tag is wrong, the version is not 1, the sender is itself, the time is more than
 60 s away from its clock, or it has already seen the same (sender, time, sequence) — the same frame arrives on
@@ -52,8 +65,8 @@ several transports.
 A frame is sent on every transport at once; whichever arrives first counts.
 
 - **BLE**: legacy, non-connectable, non-scannable advertisement with manufacturer data, company `0xFFFF`, data = the
-  frame. Sent for 3 s. HELLO is not sent over BLE (too long for a legacy advertisement). Receivers scan with a
-  filter on company `0xFFFF` and first byte `0xB7`.
+  frame (at most 27 bytes). Sent for 3 s. HELLO goes as its NAME parts instead, each its own advertisement, all at
+  once. Receivers scan with a filter on company `0xFFFF` and first byte `0xB7`.
 - **Local network**: UDP to the IPv4 multicast group `239.255.43.17`, port `47417`, TTL 1; datagram = the frame.
 - **Relay** (optional): an [ntfy](https://ntfy.sh)-compatible server. Send: `POST {relay}/{topic}` with the frame as
   unpadded base64url in the body. Receive: `GET {relay}/{topic}/json` streams JSON lines; those with
@@ -72,10 +85,9 @@ may still be letting go). On success send HELD.
 device, send RELEASED, show "<device> moved to <host>". Then refuse the device's own reconnects — it usually pages
 the last host it was connected to — until HELD for it arrives from another host, or 60 s pass.
 
-**Names.** HELLO is sent on start; in reply to frames from a sender whose name isn't known; and in reply to a
-HELLO that brings a new or changed name, so a host that starts later learns the names of those already running. At
-most once a minute per sender, over the local network and the relay. Names are remembered, so a host known once is named even
-when only BLE reaches it.
+**Names.** HELLO is sent on start and when the host's name changes; in reply to frames from a sender whose name
+isn't known; and in reply to every HELLO (or complete NAME), as its sender may not know ours yet. Replies go at most
+once a minute per sender. HELLO is sent on every transport, over BLE as NAME parts. Names are remembered.
 
 **Picker.** Lists the devices paired on this host. When it opens, the host sends WHERE (zeros) and shows each device
 as here, on <host>, or free.
@@ -92,3 +104,5 @@ Key `AAECAwQFBgcICQoLDA0ODxAREhMUFRYXGBkaGxwdHh8` (bytes 0..31):
 | CLAIM, sender `11223344`, time 1700000000, seq 7, that device | `b711112233446553f1000775c79a8511cbe0a2c79433fa` |
 | the same CLAIM as relay text | `txERIjNEZVPxAAd1x5qFEcvgoseUM_o` |
 | HELLO, sender `11223344`, time 1700000000, seq 8, name `laptop` | `b715112233446553f10008000000006c6170746f70153b3c6c48e7bac3` |
+| NAME part 0 of 2, sender `11223344`, time 1700000000, seq 9, name `OnePlus 8T` | `b716112233446553f10009014f6e65506c75734478752af5fed56e` |
+| NAME part 1 of 2, the same, seq 10 | `b716112233446553f1000a11203854f4f39e5fde51c62f` |
