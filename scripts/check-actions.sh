@@ -1,6 +1,6 @@
 #!/usr/bin/env bash
 # Checks that every action in .github/workflows and .github/actions is pinned to a full commit SHA (with its version
-# in a comment, which Dependabot keeps up to date) and is either GitHub's own (actions/*) or listed in
+# in a comment, which Dependabot keeps up to date) and is either GitHub's own (actions/*, github/*) or listed in
 # .github/allowed-actions.txt.
 set -euo pipefail
 cd "$(dirname "$0")/.."
@@ -19,7 +19,7 @@ while IFS= read -r line; do
     echo "$file:$number: $action is not pinned to a full commit SHA with its version as a comment" >&2
     failed=1
   fi
-  if [[ $action != actions/* ]] && ! grep -qxF "$action" < <(printf '%s\n' "${allowed[@]}"); then
+  if [[ $action != actions/* && $action != github/* ]] && ! grep -qxF "$action" < <(printf '%s\n' "${allowed[@]}"); then
     echo "$file:$number: $action is not in .github/allowed-actions.txt" >&2
     failed=1
   fi

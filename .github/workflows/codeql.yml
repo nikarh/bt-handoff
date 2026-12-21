@@ -1,0 +1,80 @@
+name: CodeQL
+
+# Code scanning of the daemon (Rust), the app (Kotlin), the recording scripts (Python) and the workflows. Kotlin is read
+# while Gradle compiles it, which GitHub's default setup doesn't do, hence this workflow. Split as everywhere: the
+# analyses run Gradle and the extractors with a read-only token and write their results to files; a job of its own,
+# holding only the right to upload them, hands them to code scanning.
+
+on:
+  push:
+    branches: [main]
+  pull_request:
+  schedule:
+    - cron: "17 4 * * 1"
+  workflow_dispatch:
+
+concurrency:
+  group: codeql-${{ github.ref }}
+  cancel-in-progress: ${{ github.ref != 'refs/heads/main' }}
+
+permissions:
+  contents: read
+
+jobs:
+  analyze:
+    name: Analyze (${{ matrix.language }})
+    runs-on: ubuntu-24.04
+    timeout-minutes: 30
+    strategy:
+      fail-fast: false
+      matrix:
+        include:
+          - language: actions
+            build-mode: none
+          - language: python
+            build-mode: none
+          - language: rust
+            build-mode: none
+          - language: java-kotlin
+            build-mode: manual
+    steps:
+      - uses: actions/checkout@3d3c42e5aac5ba805825da76410c181273ba90b1 # v7.0.2
+        with:
+          persist-credentials: false
+      - if: matrix.build-mode == 'manual'
+        uses: ./.github/actions/android
+      - uses: github/codeql-action/init@536ab0cf61cdc964bbc218ac93b5274e7c297b2c # v4.39.7
+        with:
+          languages: ${{ matrix.language }}
+          build-mode: ${{ matrix.build-mode }}
+      # Compiled afresh, without Gradle's daemon or caches, so that the extractor sees every Kotlin file
+      - if: matrix.build-mode == 'manual'
+        working-directory: android
+        run: ./gradlew --no-daemon --no-build-cache --no-configuration-cache --rerun-tasks :app:compileDebugKotlin
+      - uses: github/codeql-action/analyze@536ab0cf61cdc964bbc218ac93b5274e7c297b2c # v4.39.7
+        with:
+          category: /language:${{ matrix.language }}
+          upload: never
+          output: sarif
+      - uses: actions/upload-artifact@cf430e030ddbb5b0abf93d22962f4752f3646cd9 # v7.0.2
+        with:
+          name: sarif-${{ matrix.language }}
+          path: sarif/*.sarif
+          if-no-files-found: error
+          retention-days: 1
+
+  upload:
+    name: Upload the results
+    needs: analyze
+    runs-on: ubuntu-24.04
+    timeout-minutes: 10
+    permissions:
+      security-events: write
+    steps:
+      - uses: actions/download-artifact@9000827ccba6bdab643e8b6fd33ac0654aef8333 # v8.0.2
+        with:
+          pattern: sarif-*
+          path: sarif
+      - uses: github/codeql-action/upload-sarif@536ab0cf61cdc964bbc218ac93b5274e7c297b2c # v4.39.7
+        with:
+          sarif_file: sarif
