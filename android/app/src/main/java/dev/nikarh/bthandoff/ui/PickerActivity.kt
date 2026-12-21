@@ -145,6 +145,12 @@ private fun Picker(
                             modifier = Modifier.align(Alignment.Center),
                             color = MaterialTheme.colorScheme.onSurfaceVariant,
                         )
+                    } else if (devices.isEmpty()) {
+                        Text(
+                            "No paired headphones, speakers or gamepads",
+                            modifier = Modifier.align(Alignment.Center),
+                            color = MaterialTheme.colorScheme.onSurfaceVariant,
+                        )
                     } else {
                         LazyColumn(Modifier.fillMaxSize()) {
                             items(devices, key = { it.device.mac }) { d ->

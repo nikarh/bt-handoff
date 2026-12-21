@@ -121,6 +121,7 @@ class HandoffService : Service() {
                     moved = { d, to -> movedNotification(d, to) },
                     names = store.names(),
                     nameLearned = store::learn,
+                    log = { Log.d(TAG, it) },
                 )
             agent = a
             agent0.value = a

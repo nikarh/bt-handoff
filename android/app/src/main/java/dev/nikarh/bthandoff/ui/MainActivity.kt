@@ -38,6 +38,7 @@ import androidx.compose.ui.Modifier
 import androidx.compose.ui.text.TextStyle
 import androidx.compose.ui.text.font.FontFamily
 import androidx.compose.ui.text.input.KeyboardType
+import androidx.compose.ui.text.input.PasswordVisualTransformation
 import androidx.compose.ui.text.style.TextOverflow
 import androidx.compose.ui.unit.dp
 import androidx.lifecycle.compose.collectAsStateWithLifecycle
@@ -135,6 +136,8 @@ private fun Settings(
                 isError = !keyValid,
                 singleLine = true,
                 textStyle = TextStyle(fontFamily = FontFamily.Monospace),
+                // A secret: shown as dots; Copy and Paste carry it.
+                visualTransformation = PasswordVisualTransformation(),
                 keyboardOptions = KeyboardOptions(keyboardType = KeyboardType.Password),
                 modifier = Modifier.fillMaxWidth(),
             )
@@ -185,7 +188,7 @@ private fun Settings(
                         "Control",
                         when (status.tier) {
                             "root" -> "root: every device"
-                            "app" -> "app: headphones and speakers"
+                            "app" -> "app: audio devices only"
                             else -> "—"
                         },
                     )

@@ -79,6 +79,7 @@ class Agent(
     private val moved: (device: LocalDevice, to: String) -> Unit,
     names: Map<Int, String>,
     private val nameLearned: (sender: Int, name: String) -> Unit,
+    private val log: (String) -> Unit = {},
 ) {
     private val inbox = Inbox(self, now)
     private var seq = 0
@@ -127,6 +128,7 @@ class Agent(
     fun receive(bytes: ByteArray) {
         val f = household.decode(bytes) ?: return
         if (!inbox.accept(f)) return
+        log("in  $f")
         handle(f)
     }
 
@@ -266,6 +268,7 @@ class Agent(
     ): Frame {
         val f = Frame(type, self, now(), seq, device, name)
         seq = (seq + 1) and 0xff
+        log("out $f")
         return f
     }
 
