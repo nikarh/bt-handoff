@@ -50,6 +50,8 @@ struct File {
     #[serde(default)]
     peers: Vec<String>,
     tailscale: Option<bool>,
+    #[serde(default)]
+    relay_always: bool,
 }
 
 pub struct Config {
@@ -62,6 +64,8 @@ pub struct Config {
     pub peers: Vec<String>,
     /// Sends directly to the online hosts of the tailnet too, when Tailscale is installed.
     pub tailscale: bool,
+    /// The relay for every frame, not only when the other hosts weren't heard otherwise lately.
+    pub relay_always: bool,
 }
 
 fn dir(var: &str, fallback: &str) -> PathBuf {
@@ -112,6 +116,7 @@ impl Config {
             ble_scan: f.ble_scan,
             peers: f.peers,
             tailscale: f.tailscale.unwrap_or(true),
+            relay_always: f.relay_always,
             ignore: f.ignore.iter().map(|m| m.to_ascii_uppercase()).collect(),
         })
     }
@@ -129,8 +134,10 @@ impl Config {
             "# bt-handoff: the same key on every host of the household.\n\
              name = {name:?}\n\
              key = {key:?}\n\
-             # An ntfy-compatible relay, for hosts on different networks:\n\
+             # An ntfy-compatible relay, for hosts nothing else reaches (frames go encrypted):\n\
              # relay = \"https://ntfy.sh\"\n\
+             # Send every frame through it, not only when the other hosts weren't heard otherwise lately:\n\
+             # relay_always = false\n\
              # When to listen for BLE: auto (while a device is connected here), always, never.\n\
              # ble_scan = \"auto\"\n\
              # Paired devices to leave alone, by address:\n\

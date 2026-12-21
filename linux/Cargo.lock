@@ -59,6 +59,7 @@ dependencies = [
  "hmac",
  "pico-args",
  "qrcode",
+ "ring",
  "rustls",
  "serde",
  "serde_json",

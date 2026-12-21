@@ -32,6 +32,18 @@ const WHERE_WAIT: Duration = Duration::from_millis(1500);
 const PEERS_EVERY: Duration = Duration::from_secs(60);
 /// How long an address a host was heard from is remembered.
 const REMEMBER_PEER_SECS: u64 = 30 * 24 * 3600;
+/// A host heard over BLE or the network within this long is taken to be reachable without the relay.
+const HEARD_LOCALLY: Duration = Duration::from_mins(10);
+/// How long a claim waits for an answer before it goes through the relay too.
+const ESCALATE: Duration = Duration::from_millis(700);
+
+/// How a frame came.
+#[derive(Debug, Clone, Copy, PartialEq, Eq)]
+pub enum Via {
+    Ble,
+    Lan,
+    Relay,
+}
 
 pub struct Agent {
     cfg: Config,
@@ -61,6 +73,8 @@ struct Inner {
     scan_until: Option<Instant>,
     scanning: bool,
     peers_at: Option<Instant>,
+    /// When each host was last heard other than through the relay.
+    heard_locally: HashMap<SenderId, Instant>,
 }
 
 #[derive(Debug, Serialize)]
@@ -108,6 +122,7 @@ impl Agent {
                 scan_until: None,
                 scanning: false,
                 peers_at: None,
+                heard_locally: HashMap::new(),
             }),
         })
     }
@@ -169,8 +184,31 @@ impl Agent {
         self.cfg.keys.encode(&Frame { kind, sender: self.me, time, seq, device, payload })
     }
 
-    /// Sends a frame on every transport. HELLO goes over BLE as NAME parts, as it doesn't fit one advertisement.
-    async fn send(&self, kind: Kind, device: DeviceId) {
+    /// Whether a frame needs the relay: it is the last resort, for when some host of the household wasn't heard over
+    /// BLE or the network lately (or none is known yet).
+    fn needs_relay(&self) -> bool {
+        if self.cfg.relay_always {
+            return true;
+        }
+        let inner = self.lock();
+        let mut others: Vec<SenderId> = inner.state.names.keys().filter_map(|s| crate::config::unhex4(s)).collect();
+        others.extend(inner.holders.values().map(|(s, _)| *s));
+        others.is_empty()
+            || others.iter().any(|s| inner.heard_locally.get(s).is_none_or(|t| t.elapsed() >= HEARD_LOCALLY))
+    }
+
+    /// Sends a frame through the relay only: a claim nobody answered otherwise.
+    fn send_relay(&self, kind: Kind, device: DeviceId) {
+        if let Some(relay) = &self.relay {
+            tracing::debug!("send {kind:?} {} through the relay", hex(&device));
+            let time = u32::try_from(protocol::now_secs()).unwrap_or(u32::MAX);
+            relay.send(&self.frame(kind, time, device, vec![]));
+        }
+    }
+
+    /// Sends a frame on every transport (the relay only when needed): says whether it went through the relay. HELLO
+    /// goes over BLE as NAME parts, as it doesn't fit one advertisement.
+    async fn send(&self, kind: Kind, device: DeviceId) -> bool {
         tracing::debug!("send {kind:?} {}", hex(&device));
         let time = u32::try_from(protocol::now_secs()).unwrap_or(u32::MAX);
         let payload =
@@ -179,9 +217,13 @@ impl Agent {
         if let Some(lan) = &self.lan {
             lan.send(&bytes).await;
         }
-        if let Some(relay) = &self.relay {
-            relay.send(&bytes);
-        }
+        let relayed = match &self.relay {
+            Some(relay) if self.needs_relay() => {
+                relay.send(&bytes);
+                true
+            }
+            _ => false,
+        };
         let adverts = if kind == Kind::Hello {
             protocol::name_parts(&self.cfg.name)
                 .into_iter()
@@ -199,6 +241,7 @@ impl Agent {
                 }
             });
         }
+        relayed
     }
 
     /// A host told its name: remembered, and answered with ours (at most once a minute), as it may not know it.
@@ -321,7 +364,7 @@ impl Agent {
 
     /// A frame from the local network: its sender is sent to directly from now on, when it is one of ours.
     pub async fn on_lan_frame(&self, bytes: &[u8], from: std::net::Ipv4Addr) {
-        if self.on_frame(bytes).await
+        if self.on_frame(bytes, Via::Lan).await
             && let Some(lan) = &self.lan
         {
             lan.heard(from);
@@ -372,7 +415,7 @@ impl Agent {
     }
 
     /// Says whether the frame was one of the household's, from another host (even when already seen).
-    pub async fn on_frame(&self, bytes: &[u8]) -> bool {
+    pub async fn on_frame(&self, bytes: &[u8], via: Via) -> bool {
         let frame = match self.cfg.keys.decode(bytes) {
             Ok(f) => f,
             Err(e) => {
@@ -382,6 +425,9 @@ impl Agent {
         };
         if frame.sender == self.me {
             return false;
+        }
+        if via != Via::Relay {
+            self.lock().heard_locally.insert(frame.sender, Instant::now());
         }
         if !self.lock().dedupe.fresh(&frame, protocol::now_secs()) {
             return true;
@@ -517,7 +563,7 @@ impl Agent {
         let id = self.cfg.keys.device_id(&d.mac);
         let holder = self.lock().holders.get(&id).filter(|(_, t)| t.elapsed() < HELD_FRESH).map(|(s, _)| *s);
         let mut frames = self.frames.subscribe();
-        self.send(Kind::Claim, id).await;
+        let relayed = self.send(Kind::Claim, id).await;
         let wait = async {
             while let Ok(f) = frames.recv().await {
                 if f.kind == Kind::Released && f.device == id && holder.is_none_or(|h| h == f.sender) {
@@ -526,10 +572,17 @@ impl Agent {
             }
             None
         };
-        let releaser = tokio::time::timeout(if holder.is_some() { RELEASE_WAIT } else { RELEASE_WAIT_UNKNOWN }, wait)
-            .await
-            .ok()
-            .flatten();
+        tokio::pin!(wait);
+        let limit = if holder.is_some() { RELEASE_WAIT } else { RELEASE_WAIT_UNKNOWN };
+        // Nobody answered over BLE or the network: the claim goes through the relay as well
+        let releaser = match tokio::time::timeout(ESCALATE, &mut wait).await {
+            Ok(r) => r,
+            Err(_) if !relayed && self.relay.is_some() => {
+                self.send_relay(Kind::Claim, id);
+                tokio::time::timeout(limit, &mut wait).await.ok().flatten()
+            }
+            Err(_) => tokio::time::timeout(limit.saturating_sub(ESCALATE), &mut wait).await.ok().flatten(),
+        };
         let released = releaser.is_some();
         tracing::info!(
             "taking {}: {}",

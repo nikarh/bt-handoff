@@ -115,7 +115,10 @@ struct Event {
 }
 
 impl Relay {
-    pub fn start(base: &str, topic: &str, tx: mpsc::Sender<Vec<u8>>) -> Self {
+    /// Frames go encrypted; the server is asked neither to keep them nor to pass them to Firebase.
+    pub fn start(base: &str, keys: protocol::Keys, tx: mpsc::Sender<Vec<u8>>) -> Self {
+        let topic = keys.topic();
+        let send_keys = keys.clone();
         let url = format!("{base}/{topic}");
         let agent: ureq::Agent =
             ureq::Agent::config_builder().timeout_connect(Some(Duration::from_secs(10))).build().into();
@@ -124,7 +127,12 @@ impl Relay {
         let send_url = url.clone();
         std::thread::spawn(move || {
             for frame in rx {
-                if let Err(e) = send_agent.post(&send_url).send(protocol::to_text(&frame)) {
+                let sent = send_agent
+                    .post(&send_url)
+                    .header("Cache", "no")
+                    .header("Firebase", "no")
+                    .send(send_keys.seal_relay(&frame));
+                if let Err(e) = sent {
                     tracing::debug!("relay send: {e}");
                 }
             }
@@ -141,7 +149,7 @@ impl Relay {
                             let Ok(line) = line else { break };
                             let Ok(ev) = serde_json::from_str::<Event>(&line) else { continue };
                             if ev.event == "message"
-                                && let Some(frame) = protocol::from_text(&ev.message)
+                                && let Some(frame) = keys.open_relay(&ev.message)
                                 && tx.blocking_send(frame).is_err()
                             {
                                 return;

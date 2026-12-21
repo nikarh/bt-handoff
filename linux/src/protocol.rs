@@ -94,12 +94,14 @@ fn prefix<const N: usize>(b: &[u8; 32]) -> [u8; N] {
 pub struct Keys {
     key: [u8; 32],
     frame_key: [u8; 32],
+    relay_key: [u8; 32],
 }
 
 impl Keys {
     pub fn new(key: [u8; 32]) -> Self {
         let frame_key = hmac(&key, &[b"bt-handoff frame v1"]);
-        Self { key, frame_key }
+        let relay_key = hmac(&key, &[b"bt-handoff relay v1"]);
+        Self { key, frame_key, relay_key }
     }
 
     /// Decodes an unpadded base64url key of 32 bytes.
@@ -119,6 +121,47 @@ impl Keys {
             let _ = write!(s, "{b:02x}");
         }
         s
+    }
+
+    fn relay_cipher(&self) -> ring::aead::LessSafeKey {
+        let Ok(key) = ring::aead::UnboundKey::new(&ring::aead::AES_256_GCM, &self.relay_key) else {
+            unreachable!("the key is 32 bytes")
+        };
+        ring::aead::LessSafeKey::new(key)
+    }
+
+    /// A frame for the relay, which only passes it on: encrypted (AES-256-GCM, a random nonce), as unpadded
+    /// base64url of nonce ‖ ciphertext ‖ tag.
+    pub fn seal_relay(&self, frame: &[u8]) -> String {
+        let mut nonce = [0u8; 12];
+        if getrandom::fill(&mut nonce).is_err() {
+            unreachable!("the kernel's random source is always there");
+        }
+        self.seal_relay_with(frame, nonce)
+    }
+
+    fn seal_relay_with(&self, frame: &[u8], nonce: [u8; 12]) -> String {
+        let mut out = nonce.to_vec();
+        let mut body = frame.to_vec();
+        let n = ring::aead::Nonce::assume_unique_for_key(nonce);
+        if self.relay_cipher().seal_in_place_append_tag(n, ring::aead::Aad::empty(), &mut body).is_err() {
+            unreachable!("a frame is far shorter than AES-GCM's limit");
+        }
+        out.extend_from_slice(&body);
+        to_text(&out)
+    }
+
+    /// The frame in a relay message, when it is one of this household's.
+    pub fn open_relay(&self, text: &str) -> Option<Vec<u8>> {
+        let bytes = from_text(text)?;
+        if bytes.len() < 12 + 16 {
+            return None;
+        }
+        let (nonce, body) = bytes.split_at(12);
+        let n = ring::aead::Nonce::try_assume_unique_for_key(nonce).ok()?;
+        let mut body = body.to_vec();
+        let plain = self.relay_cipher().open_in_place(n, ring::aead::Aad::empty(), &mut body).ok()?;
+        Some(plain.to_vec())
     }
 
     pub fn encode(&self, f: &Frame) -> Vec<u8> {
@@ -293,6 +336,13 @@ mod tests {
         assert_eq!(hex(&bytes), "b711112233446553f1000775c79a8511cbe0a2c79433fa");
         assert_eq!(to_text(&bytes), "txERIjNEZVPxAAd1x5qFEcvgoseUM_o");
         assert_eq!(k.decode(&from_text("txERIjNEZVPxAAd1x5qFEcvgoseUM_o").unwrap()), Ok(claim));
+        let sealed = k.seal_relay_with(&bytes, [0x42; 12]);
+        assert_eq!(sealed, "QkJCQkJCQkJCQkJCrorVxZO1Fb2Ek542BYmMK96RqJkNK0_Xa7CfTCDCXnZDxB3fyw1Y");
+        assert_eq!(hex(&k.relay_key), "3e0d12cc10d7f4ff0e74f025208a1d4f0b023ba4d723ff766ce89e547755156a");
+        assert_eq!(k.open_relay(&sealed), Some(bytes.clone()));
+        assert_eq!(k.open_relay(&k.seal_relay(&bytes)), Some(bytes.clone()));
+        assert_eq!(Keys::new([7; 32]).open_relay(&sealed), None);
+        assert_eq!(k.open_relay(&to_text(&bytes)), None);
         let hello = Frame {
             kind: Kind::Hello,
             sender: [0x11, 0x22, 0x33, 0x44],

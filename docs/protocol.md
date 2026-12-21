@@ -72,9 +72,16 @@ A frame is sent on every transport at once; whichever arrives first counts.
   and (where the host can list them) of the online hosts of its Tailscale tailnet: multicast doesn't always reach
   (a phone's hotspot may send it out on mobile data) and doesn't cross a VPN. A host that hears from an address this
   way sends to it too, so one side knowing the other's address is enough.
-- **Relay** (optional): an [ntfy](https://ntfy.sh)-compatible server. Send: `POST {relay}/{topic}` with the frame as
-  unpadded base64url in the body. Receive: `GET {relay}/{topic}/json` streams JSON lines; those with
-  `"event":"message"` carry the frame in `"message"`.
+- **Relay** (optional, the last resort): an [ntfy](https://ntfy.sh)-compatible server, which only passes messages
+  on, so it gets them encrypted. Relay key = `H(household key, "bt-handoff relay v1")`. Message = unpadded base64url
+  of a random 12-byte nonce ‖ AES-256-GCM(relay key, nonce, no associated data, the frame) with its 16-byte tag.
+  Send: `POST {relay}/{topic}` with the message as the body and the headers `Cache: no` and `Firebase: no` (not
+  kept, not passed to Firebase). Receive: `GET {relay}/{topic}/json` streams JSON lines; those with
+  `"event":"message"` carry the message in `"message"`.
+
+  A frame goes through the relay only when some known host wasn't heard over BLE or the network in the last
+  10 minutes, or no host is known yet (unless the host is set to use it always). A CLAIM that went without it and has
+  no RELEASED after 0.7 s is sent through the relay as well, as a new frame.
 
 ## Behaviour
 
@@ -106,7 +113,9 @@ Key `AAECAwQFBgcICQoLDA0ODxAREhMUFRYXGBkaGxwdHh8` (bytes 0..31):
 | device id of `80:99:E7:1B:AF:A4` | `75c79a85` |
 | relay topic | `bth-aa9ef2cff5890a96e01579e9` |
 | CLAIM, sender `11223344`, time 1700000000, seq 7, that device | `b711112233446553f1000775c79a8511cbe0a2c79433fa` |
-| the same CLAIM as relay text | `txERIjNEZVPxAAd1x5qFEcvgoseUM_o` |
+| the same CLAIM as unpadded base64url | `txERIjNEZVPxAAd1x5qFEcvgoseUM_o` |
+| relay key | `3e0d12cc10d7f4ff0e74f025208a1d4f0b023ba4d723ff766ce89e547755156a` |
+| that CLAIM as a relay message, nonce twelve `0x42` | `QkJCQkJCQkJCQkJCrorVxZO1Fb2Ek542BYmMK96RqJkNK0_Xa7CfTCDCXnZDxB3fyw1Y` |
 | HELLO, sender `11223344`, time 1700000000, seq 8, name `laptop` | `b715112233446553f10008000000006c6170746f70153b3c6c48e7bac3` |
 | NAME part 0 of 2, sender `11223344`, time 1700000000, seq 9, name `OnePlus 8T` | `b716112233446553f10009014f6e65506c75734478752af5fed56e` |
 | NAME part 1 of 2, the same, seq 10 | `b716112233446553f1000a11203854f4f39e5fde51c62f` |

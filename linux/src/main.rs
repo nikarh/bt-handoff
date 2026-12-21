@@ -300,7 +300,7 @@ async fn daemon() -> Result<(), String> {
             None
         }
     };
-    let relay = cfg.relay.clone().map(|r| net::Relay::start(&r, &cfg.keys.topic(), frames_tx.clone()));
+    let relay = cfg.relay.clone().map(|r| net::Relay::start(&r, cfg.keys.clone(), frames_tx.clone()));
     let (events_tx, mut events) = mpsc::channel(256);
     let watcher = bluez.clone();
     tokio::spawn(async move {
@@ -321,12 +321,12 @@ async fn daemon() -> Result<(), String> {
     loop {
         tokio::select! {
             Some(frame) = frames.recv() => {
-                agent.on_frame(&frame).await;
+                agent.on_frame(&frame, agent::Via::Relay).await;
             }
             Some((frame, from)) = lan_frames.recv() => agent.on_lan_frame(&frame, from).await,
             Some(event) = events.recv() => match event {
                 bluez::Event::Advert(frame) => {
-                    agent.on_frame(&frame).await;
+                    agent.on_frame(&frame, agent::Via::Ble).await;
                 }
                 bluez::Event::Connected { path, connected } => agent.on_connected(&path, connected).await,
                 // The service starts again (Restart=on-failure) and finds the adapter under its new path

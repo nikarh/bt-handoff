@@ -50,7 +50,8 @@ bt-handoff name "Work laptop" # rename this host; the others learn it at once
 |---|---|
 | `name` | this host's name as other hosts show it (default: the hostname) |
 | `key` / `key_file` | the household key (32 bytes, base64url); exactly one of the two |
-| `relay` | an ntfy-compatible server, e.g. `https://ntfy.sh`; empty = off |
+| `relay` | an ntfy-compatible server, e.g. the free public `https://ntfy.sh`; frames go through it encrypted, and only when a host wasn't heard otherwise lately; empty = off |
+| `relay_always` | send every frame through the relay too (default `false`) |
 | `ble_scan` | `auto` (listen while a device is connected here, and briefly after `list`/`take`), `always`, `never` |
 | `ignore` | addresses of paired devices to leave alone |
 | `peers` | hosts to send to directly where multicast doesn't reach, by address or name |
