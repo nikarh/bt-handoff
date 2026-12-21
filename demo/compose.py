@@ -1,5 +1,6 @@
-"""Composes the films of host.py into an animated WebP: the phone and the laptop side by side on a dark backdrop, a
-caption under them, and a console strip with what was run and the frames that went between them.
+"""Composes the films of host.py into an animated WebP: the phone and the laptop side by side on a dark backdrop (or
+the phone alone, larger, for the scene `app`), a fingertip where the phone was touched, a caption under them, and a
+console strip with what was run and the frames that went between them.
 
 compose.py <work dir> <scene> <out.webp>
 """
@@ -61,14 +62,14 @@ class Film:
 
 
 class Run:
-    def __init__(self, name):
+    def __init__(self, name, phone_height):
         folder = f"{WORK}/{name}"
         self.events = json.load(open(f"{folder}/events.json"))
         self.phone, self.laptop = Film(folder, "phone"), Film(folder, "laptop")
         self.end = next(e["t"] for e in self.events if e["what"] == "STOP")
         rows = [line.split() for line in open(f"{folder}/phone.times")]
         w, h = int(rows[0][1]), int(rows[0][2])
-        self.phone_size = (round(PHONE_HEIGHT * w / h), PHONE_HEIGHT)
+        self.phone_size = (round(phone_height * w / h), phone_height)
 
     def last(self, what, t):
         found = [e for e in self.events if e["what"] == what and e["t"] <= t]
@@ -78,13 +79,14 @@ class Run:
 class Layout:
     """The phone and the laptop side by side, each with a label above it, then the caption row and the console"""
 
-    def __init__(self, labels, sizes, radii):
+    def __init__(self, labels, sizes, radii, width=None):
         self.labels, self.sizes, self.radii = labels, sizes, radii
-        self.width = MARGIN * (len(sizes) + 1) + sum(w for w, _ in sizes)
+        content = MARGIN * (len(sizes) + 1) + sum(w for w, _ in sizes)
+        self.width = max(width or 0, content)
         self.top = MARGIN + LABEL
         self.screen_height = max(h for _, h in sizes)
         self.height = self.top + self.screen_height + CAPTION + CONSOLE
-        self.boxes, x = [], MARGIN
+        self.boxes, x = [], MARGIN + (self.width - content) // 2
         for w, h in sizes:
             self.boxes.append((x, self.top + (self.screen_height - h) // 2))
             x += w + MARGIN
@@ -151,13 +153,46 @@ class Layout:
             y += 32
 
 
+def finger(screen, run, t):
+    """A fingertip on the phone where host.py touched it, as the pointer is on the laptop: there a little before the
+    tap, pressed when it lands, gone after; along the path of a swipe"""
+    spots = []  # (x, y, opacity, pressed 0..1)
+    for e in run.events:
+        if e["what"] == "TAP":
+            x, y = map(float, e["arg"].split())
+            d = t - e["t"]
+            if -0.4 <= d <= 0.4:
+                opacity = ease((d + 0.4) / 0.15) * (1 - ease((d - 0.2) / 0.2))
+                spots.append((x, y, opacity, ease(1 - abs(d) / 0.12) if abs(d) < 0.12 else 0.0))
+        elif e["what"] == "SWIPE":
+            x0, y0, x1, y1, seconds = map(float, e["arg"].split())
+            begin, end = e["t"] - seconds, e["t"]
+            if begin - 0.3 <= t <= end + 0.3:
+                k = ease((t - begin) / seconds)
+                opacity = ease((t - begin + 0.3) / 0.15) * (1 - ease((t - end) / 0.25))
+                spots.append((x0 + (x1 - x0) * k, y0 + (y1 - y0) * k, opacity, 1.0 if begin <= t <= end else 0.0))
+    if not spots:
+        return screen
+    screen = screen.convert("RGBA")
+    layer = Image.new("RGBA", screen.size, (0, 0, 0, 0))
+    d = ImageDraw.Draw(layer)
+    for x, y, opacity, pressed in spots:
+        cx, cy, r = x * screen.width, y * screen.height, 15 - 3 * pressed
+        a = lambda v: int(v * opacity)
+        d.ellipse((cx - r - 3, cy - r - 3, cx + r + 3, cy + r + 3), fill=(20, 20, 28, a(150)))
+        d.ellipse((cx - r, cy - r, cx + r, cy + r), fill=(255, 255, 255, a(215 + 40 * pressed)))
+    return Image.alpha_composite(screen, layer).convert("RGB")
+
+
 def render(layout, run, out):
     """SNAPSHOTS="1,4.5" also saves the frames at those seconds as PNG next to the animation, to look at"""
     snapshots = {round(float(t) * FPS) for t in os.environ.get("SNAPSHOTS", "").split(",") if t}
     frames = []
     for n in range(int(run.end * FPS) + 1):
         t = n / FPS
-        screens = [run.phone.at(t, layout.sizes[0]), run.laptop.at(t, layout.sizes[1])]
+        screens = [finger(run.phone.at(t, layout.sizes[0]), run, t)]
+        if len(layout.sizes) > 1:
+            screens.append(run.laptop.at(t, layout.sizes[1]))
         caption, alpha = None, 1.0
         if current := run.last("CAPTION", t):
             badge, _, text = current["arg"].partition("|")
@@ -220,6 +255,10 @@ def changed(a, b):
     return ImageChops.difference(a, b).getbbox()
 
 
-run = Run(SCENE)
-layout = Layout(["Pixel 9 · the Android app", "ThinkPad · Linux, Quickshell"], [run.phone_size, LAPTOP], [30, 14])
+if SCENE == "app":  # the phone alone, larger
+    run = Run(SCENE, 860)
+    layout = Layout(["Pixel 9 · the app"], [run.phone_size], [36], width=860)
+else:  # the phone and the laptop side by side
+    run = Run(SCENE, PHONE_HEIGHT)
+    layout = Layout(["Pixel 9 · Android", "Laptop · Linux, Waybar and Quickshell"], [run.phone_size, LAPTOP], [30, 14])
 render(layout, run, OUT)

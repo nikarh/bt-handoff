@@ -28,8 +28,8 @@ sdkmanager --sdk_root="$ANDROID_HOME" "platforms;android-37.2" "build-tools;37.0
 """
 
 [tasks."android:emulator-sdk"]
-description = "Install the Android emulator and a system image without Google services"
-run = 'yes | sdkmanager --sdk_root="$ANDROID_HOME" "emulator" "system-images;android-35;default;x86_64"'
+description = "Install the Android emulator and the system image of the recordings (demo/): a phone with Google Play, as people have them"
+run = 'yes | sdkmanager --sdk_root="$ANDROID_HOME" "emulator" "system-images;android-35;google_apis_playstore;x86_64"'
 
 [tasks."android:check"]
 description = "The Android app's checks: ktlint (spotless), JVM tests, Android Lint, a debug build"

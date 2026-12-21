@@ -48,6 +48,7 @@ class Simulated(
             listOf(
                 LocalDevice("4C:87:5D:1A:2B:3C", "WH-1000XM5", Kind.AUDIO, "ic_bt_headphones_a2dp"),
                 LocalDevice("F8:5C:7D:4E:5F:60", "JBL Flip 6", Kind.AUDIO, "ic_bt_headphones_a2dp"),
+                LocalDevice("3C:28:6D:7E:8F:90", "Pixel Buds Pro 2", Kind.AUDIO, "ic_bt_headphones_a2dp"),
             )
     }
 }

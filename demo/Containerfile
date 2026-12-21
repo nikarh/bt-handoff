@@ -1,8 +1,8 @@
-# The recordings of the README: a Linux VM (sway, Quickshell, the bt-handoff daemon) and an Android emulator side by
-# side. The image is also the VM's disk
+# The recordings of the README: a Linux VM (sway, Waybar, Quickshell, the bt-handoff daemon) and an Android emulator
+# side by side. The image is also the VM's disk
 FROM docker.io/library/archlinux:base
 RUN sed -i '/^\[options\]/a DisableSandbox' /etc/pacman.conf && pacman -Syu --noconfirm --needed \
-	linux mkinitcpio e2fsprogs dbus seatd sway swaybg foot libnotify bluez python python-dbus-next python-pillow \
+	linux mkinitcpio e2fsprogs dbus seatd sway swaybg foot waybar libnotify bluez python python-dbus-next python-pillow \
 	python-grpcio python-grpcio-tools python-protobuf libwebp-utils inter-font ttf-jetbrains-mono ttf-dejavu \
 	noto-fonts cantarell-fonts ttf-hack-nerd adwaita-cursors qt6-svg qt6-imageformats \
 	qemu-system-x86 qemu-ui-egl-headless qemu-hw-display-virtio-gpu qemu-hw-display-virtio-gpu-gl \
