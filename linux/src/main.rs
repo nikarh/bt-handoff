@@ -28,6 +28,7 @@ Usage:
   bt-handoff list                where each paired audio and input device is
   bt-handoff take DEVICE         move a device here (address, name, or part of the name)
   bt-handoff menu                pick a device to move here (rofi)
+  bt-handoff --version           print the version
 ";
 
 fn out(text: &str) {
@@ -42,6 +43,10 @@ fn main() -> ExitCode {
     let mut args = pico_args::Arguments::from_env();
     if args.contains(["-h", "--help"]) {
         out(USAGE);
+        return ExitCode::SUCCESS;
+    }
+    if args.contains(["-V", "--version"]) {
+        out(concat!("bt-handoff ", env!("BT_HANDOFF_VERSION")));
         return ExitCode::SUCCESS;
     }
     let cmd = args.subcommand().ok().flatten().unwrap_or_default();
