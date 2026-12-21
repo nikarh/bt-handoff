@@ -1,0 +1,61 @@
+# bt-handoff
+
+Move a Bluetooth device — headphones, a speaker, a gamepad, a keyboard — between your own Linux machines and Android
+phones with one tap on the one that should have it. The host that holds the device lets go of it, and keeps it from
+coming back by itself, without you touching that host.
+
+Nothing moves on its own: a device only moves when you ask for it on the host that takes it.
+
+## How it works
+
+Every host runs a small agent. When you take a device, your host sends a signed **claim**; the host that holds the
+device disconnects it, answers that it let go, and refuses the device's own attempts to reconnect to it until another
+host has it. Your host then connects.
+
+The claim goes out on three channels at once, so it gets through wherever you are:
+
+| Situation | Channel |
+|---|---|
+| Hosts on different networks, both online | a relay (any [ntfy](https://ntfy.sh)-compatible server), optional |
+| Same network, with or without internet | UDP multicast on the local network |
+| No network at all (a plane) | a BLE advertisement: the device is near both hosts, so they are near each other |
+
+Frames are authenticated with a key all your hosts share, and name devices by an id derived from that key, so others
+on the network or nearby can neither move your devices nor see which ones you own. See
+[docs/protocol.md](docs/protocol.md).
+
+## Linux
+
+No root: BlueZ lets the session user do everything needed over D-Bus.
+
+```sh
+mise run linux:install        # builds, installs ~/.local/bin/bt-handoff, enables the systemd user service
+bt-handoff init               # first host: writes ~/.config/bt-handoff/config.toml with a new key
+bt-handoff init --key KEY     # other hosts: join with the key from `bt-handoff key`
+```
+
+```sh
+bt-handoff list               # each paired audio and input device: here, on <host>, or not connected
+bt-handoff take xm4           # move it here (address, name, or part of the name)
+bt-handoff menu               # the same, picked in rofi — bind it to a key
+```
+
+`~/.config/bt-handoff/config.toml`:
+
+| Key | Meaning |
+|---|---|
+| `name` | this host's name as other hosts show it (default: the hostname) |
+| `key` / `key_file` | the household key (32 bytes, base64url); exactly one of the two |
+| `relay` | an ntfy-compatible server, e.g. `https://ntfy.sh`; empty = off |
+| `ble_scan` | `auto` (listen while a device is connected here, and briefly after `list`/`take`), `always`, `never` |
+| `ignore` | addresses of paired devices to leave alone |
+
+## Android
+
+See [android/](android/). Without root the app moves headphones and speakers (A2DP and hands-free); with root it also
+moves gamepads and keyboards (HID) and refuses reconnects properly. What each level can do, as measured on real
+hardware, is in [docs/feasibility.md](docs/feasibility.md).
+
+## License
+
+MIT OR Apache-2.0.
