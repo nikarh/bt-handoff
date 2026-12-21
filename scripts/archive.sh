@@ -1,20 +1,20 @@
 #!/usr/bin/env bash
-# Builds a release archive of the Linux daemon: bt-handoff-<arch>-linux-<gnu|musl>.tar.gz, flat (no directory), with
+# Builds a release archive of the Linux daemon: bt-handoff-<arch>-linux-<gnu|musl|gnu-openssl>.tar.gz, flat (no directory), with
 # bt-handoff (mode 0755), its systemd user unit, the README, the changelog and the licenses. The same bytes for the
 # same commit: owners, order, times and gzip's header are fixed. Next to it, its SBOM,
-# bt-handoff-<arch>-linux-<gnu|musl>.tar.gz.spdx.json (SPDX 2.3 JSON, by Syft, from the list of crates
+# bt-handoff-<arch>-linux-<libc>.tar.gz.spdx.json (SPDX 2.3 JSON, by Syft, from the list of crates
 # cargo-auditable embeds in the binary; it has a timestamp, so it differs from run to run).
 #
-#   scripts/archive.sh <x86_64|aarch64> <gnu|musl> <binary> <output dir>
+#   scripts/archive.sh <x86_64|aarch64> <gnu|musl|gnu-openssl> <binary> <output dir>
 set -euo pipefail
 
 if [[ $# -ne 4 ]]; then
-  echo "usage: $0 <x86_64|aarch64> <gnu|musl> <binary> <output dir>" >&2
+  echo "usage: $0 <x86_64|aarch64> <gnu|musl|gnu-openssl> <binary> <output dir>" >&2
   exit 2
 fi
 arch=$1 libc=$2 binary=$(realpath "$3") out=$(realpath -m "$4")
 case "${arch}" in x86_64 | aarch64) ;; *) echo "unknown architecture: ${arch}" >&2 && exit 2 ;; esac
-case "${libc}" in gnu | musl) ;; *) echo "unknown C library: ${libc}" >&2 && exit 2 ;; esac
+case "${libc}" in gnu | musl | gnu-openssl) ;; *) echo "unknown C library: ${libc}" >&2 && exit 2 ;; esac
 
 cd "$(dirname "$0")/.."
 name="bt-handoff-${arch}-linux-${libc}"

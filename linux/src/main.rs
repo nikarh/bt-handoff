@@ -1,5 +1,8 @@
 //! bt-handoff: move Bluetooth devices between your own hosts with one command.
 
+#[cfg(not(any(feature = "ring", feature = "openssl")))]
+compile_error!("bt-handoff needs a crypto backend: the default feature `ring`, or `openssl`");
+
 mod agent;
 mod bluez;
 mod config;
@@ -266,22 +269,37 @@ async fn menu() -> Result<(), String> {
     result
 }
 
-/// The relay's TLS uses ring: aws-lc-rs needs cmake and builds slowly. Post-quantum key exchange doesn't matter for
-/// frames that are already authenticated and short-lived.
+/// The relay's TLS: rustls with ring, unless built with OpenSSL (native-tls, which needs no provider). ring rather
+/// than aws-lc-rs: 2 MB less, and post-quantum key exchange doesn't matter for frames that are already encrypted,
+/// authenticated and short-lived.
+#[cfg(not(feature = "openssl"))]
 #[expect(deprecated, reason = "ring's provider has no post-quantum key exchange; not needed here")]
 fn install_tls_provider() {
     let _ = rustls::crypto::ring::default_provider().install_default();
 }
 
+#[cfg(feature = "openssl")]
+const fn install_tls_provider() {}
+
+/// `RUST_LOG` as targets and levels (`info`, `bt_handoff=debug`, `warn,bt_handoff=trace`), without regexes.
+fn log_filter() -> tracing_subscriber::filter::Targets {
+    std::env::var("RUST_LOG")
+        .ok()
+        .filter(|v| !v.trim().is_empty())
+        .and_then(|v| v.parse().ok())
+        .unwrap_or_else(|| tracing_subscriber::filter::Targets::new().with_default(tracing::Level::INFO))
+}
+
 async fn daemon() -> Result<(), String> {
+    use tracing_subscriber::layer::SubscriberExt as _;
+    use tracing_subscriber::util::SubscriberInitExt as _;
     tracing_subscriber::fmt()
-        .with_env_filter(
-            tracing_subscriber::EnvFilter::try_from_default_env()
-                .unwrap_or_else(|_| tracing_subscriber::EnvFilter::new("info")),
-        )
+        .with_max_level(tracing::Level::TRACE)
         .with_writer(std::io::stderr)
         .with_ansi(std::io::IsTerminal::is_terminal(&std::io::stderr()))
         .without_time()
+        .finish()
+        .with(log_filter())
         .init();
     install_tls_provider();
     let cfg = config::Config::load(&config::config_path()).map_err(|e| e.to_string())?;

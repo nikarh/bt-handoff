@@ -57,12 +57,16 @@ run = "probe/android/build.sh"
 [tasks."linux:lint"]
 description = "The Linux daemon's rustfmt check and clippy"
 dir = "linux"
-run = ["cargo fmt --check", "cargo clippy --locked --all-targets"]
+run = [
+  "cargo fmt --check",
+  "cargo clippy --locked --all-targets",
+  "cargo clippy --locked --all-targets --no-default-features --features openssl",
+]
 
 [tasks."linux:test"]
-description = "The Linux daemon's tests"
+description = "The Linux daemon's tests, with ring and with OpenSSL"
 dir = "linux"
-run = "cargo test --locked"
+run = ["cargo test --locked", "cargo test --locked --no-default-features --features openssl"]
 
 [tasks.deny]
 description = "Audit the Linux daemon's dependencies: advisories, licenses, duplicates, sources"

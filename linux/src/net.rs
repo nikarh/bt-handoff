@@ -166,8 +166,16 @@ impl Relay {
         let topic = keys.topic();
         let send_keys = keys.clone();
         let url = format!("{base}/{topic}");
-        let agent: ureq::Agent =
-            ureq::Agent::config_builder().timeout_connect(Some(Duration::from_secs(10))).build().into();
+        let config = ureq::Agent::config_builder().timeout_connect(Some(Duration::from_secs(10)));
+        // OpenSSL's TLS, with the system's trust store.
+        #[cfg(feature = "openssl")]
+        let config = config.tls_config(
+            ureq::tls::TlsConfig::builder()
+                .provider(ureq::tls::TlsProvider::NativeTls)
+                .root_certs(ureq::tls::RootCerts::PlatformVerifier)
+                .build(),
+        );
+        let agent: ureq::Agent = config.build().into();
         let (out, rx) = std::sync::mpsc::channel::<Vec<u8>>();
         let send_agent = agent.clone();
         let send_url = url.clone();

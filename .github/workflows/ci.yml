@@ -110,3 +110,34 @@ jobs:
           BT_HANDOFF_VERSION_SUFFIX: ${{ steps.version.outputs.suffix }}
           BT_HANDOFF_VERSION_CODE: ${{ steps.version.outputs.code }}
         run: scripts/build-apk.sh out/bt-handoff-unsigned.apk
+
+  # The release's OpenSSL build as Publish makes it: natively on Ubuntu 22.04 (glibc 2.35, OpenSSL 3).
+  packages-openssl:
+    name: packages (OpenSSL)
+    runs-on: ubuntu-22.04
+    timeout-minutes: 30
+    steps:
+      - uses: actions/checkout@3d3c42e5aac5ba805825da76410c181273ba90b1 # v7.0.1
+        with:
+          persist-credentials: false
+      - uses: ./.github/actions/rust
+        with:
+          build: x86_64-unknown-linux-gnu-openssl
+      - uses: jdx/mise-action@138657d3802327733c2c415677eb495ff96a46ca # v5.6.0
+        with:
+          install_args: github:rust-secure-code/cargo-auditable syft
+          cache_save: ${{ github.ref == 'refs/heads/main' }}
+      - name: Build
+        run: |
+          set -euo pipefail
+          dpkg -s libssl-dev pkg-config > /dev/null 2>&1 || { sudo apt-get update -q && sudo apt-get install -qy libssl-dev pkg-config; }
+          cargo auditable build --locked --release --target x86_64-unknown-linux-gnu --no-default-features --features openssl
+        working-directory: linux
+      - name: Check the binary
+        run: scripts/check-binaries.sh gnu-openssl linux/target/x86_64-unknown-linux-gnu/release/bt-handoff
+      - name: Archive
+        run: |
+          set -euo pipefail
+          scripts/archive.sh x86_64 gnu-openssl linux/target/x86_64-unknown-linux-gnu/release/bt-handoff out
+          tar -xzf out/bt-handoff-x86_64-linux-gnu-openssl.tar.gz bt-handoff
+          ./bt-handoff --version

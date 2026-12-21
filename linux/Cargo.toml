@@ -16,8 +16,9 @@ getrandom = "0.4.4"
 hmac = "0.13.0"
 pico-args = "0.5.0"
 qrcode = { version = "0.15.0", default-features = false }
-ring = { version = "0.17", default-features = false }
-rustls = { version = "0.23.49", default-features = false, features = ["ring", "std"] }
+openssl = { version = "0.10.75", optional = true }
+ring = { version = "0.17", default-features = false, optional = true }
+rustls = { version = "0.23.49", default-features = false, features = ["ring", "std"], optional = true }
 serde = { version = "1.0.230", features = ["derive"] }
 serde_json = "1.0.157"
 sha2 = "0.11.3"
@@ -25,9 +26,17 @@ thiserror = "2.0.21"
 tokio = { version = "1.55.0", default-features = false, features = ["rt", "macros", "net", "time", "sync", "signal", "io-util", "fs"] }
 toml = "1.2.3"
 tracing = "0.1.45"
-tracing-subscriber = { version = "0.3.24", default-features = false, features = ["fmt", "env-filter", "ansi"] }
-ureq = { version = "3.6.0", default-features = false, features = ["rustls-no-provider", "rustls-webpki-roots"] }
+tracing-subscriber = { version = "0.3.24", default-features = false, features = ["fmt", "ansi", "std"] }
+ureq = { version = "3.6.0", default-features = false }
 zbus = { version = "6.8.0", default-features = false, features = ["object-manager", "service", "tokio"] }
+
+[features]
+default = ["ring"]
+# TLS (rustls, Mozilla's roots built in) and the relay's AES-GCM with ring, linked statically.
+ring = ["dep:ring", "dep:rustls", "ureq/rustls-no-provider", "ureq/rustls-webpki-roots"]
+# TLS (native-tls) and the relay's AES-GCM with the system's OpenSSL (libssl), and its trust store. Wins over
+# ring when both are on.
+openssl = ["dep:openssl", "ureq/native-tls-no-default"]
 
 [dev-dependencies]
 tempfile = "3.27.0"
@@ -62,3 +71,9 @@ debug = "line-tables-only"
 debug = false
 [profile.release]
 strip = true
+# One unit and whole-program LTO: the same code at half the size (zbus' and tokio's generics merged and pruned).
+codegen-units = 1
+lto = "fat"
+# A panic (the code has no unwrap, expect or indexing) ends the daemon, and systemd starts it again 5 s later
+# (Restart=on-failure), rather than ending only its tokio task or the relay thread and leaving the rest half working.
+panic = "abort"

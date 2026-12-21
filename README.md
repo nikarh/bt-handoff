@@ -44,7 +44,14 @@ turn that on. What each level can do, measured on real phones, is in [docs/feasi
 ### Linux
 
 Download the archive for your machine from the [latest release](https://github.com/nikarh/bt-handoff/releases/latest)
-(`x86_64` or `aarch64`; `-gnu` for glibc 2.28 and newer, `-musl` for a static binary that runs anywhere), then:
+(`x86_64` or `aarch64`), then:
+
+- `-gnu`: glibc 2.28 and newer, with TLS and encryption built in (rustls and ring);
+- `-gnu-openssl`: glibc 2.35 and newer, with the system's OpenSSL 3 and its certificates instead, and smaller;
+- `-musl`: a static binary that runs anywhere.
+
+On Arch Linux, the package `bt-handoff` in [arch-repo](https://github.com/nikarh/arch-repo) is the OpenSSL build and
+installs the systemd user unit; enable it with `systemctl --user enable --now bt-handoff.service`. Otherwise:
 
 ```sh
 tar xf bt-handoff-x86_64-linux-gnu.tar.gz

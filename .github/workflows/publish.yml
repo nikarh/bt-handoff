@@ -1,8 +1,8 @@
 name: Publish
 
 # Builds, signs and uploads the release files when a release is published, and for the `latest` pre-release when the
-# Latest workflow calls it: archives of the Linux daemon, linked against glibc (2.28 or later) and static (musl), for
-# x86_64 and aarch64, each with its SBOM (<archive>.spdx.json), and the Android app (bt-handoff.apk) signed with the
+# Latest workflow calls it: archives of the Linux daemon, linked against glibc (2.28 or later), static (musl), and
+# against glibc 2.35 with the system's OpenSSL 3 (gnu-openssl), for x86_64 and aarch64, each with its SBOM (<archive>.spdx.json), and the Android app (bt-handoff.apk) signed with the
 # release key. Every archive and the APK get a signed provenance attestation, every archive an SBOM attestation, and
 # all of them are listed in SHA256SUMS, signed with the release GPG key (SHA256SUMS.asc).
 #
@@ -76,17 +76,19 @@ jobs:
           echo "Publishing $TAG at $commit"
 
   # One job per platform and C library: each builds one target, in parallel, from a cache of its dependencies.
+  # gnu-openssl: TLS and the relay's AES-GCM with the system's OpenSSL 3 instead of ring, built natively on the
+  # oldest runner with OpenSSL 3 (Ubuntu 22.04, glibc 2.35): zig can't link against the runner's libssl.
   linux:
-    name: Linux (${{ matrix.arch }}, ${{ matrix.libc == 'gnu' && 'glibc' || 'musl' }})
+    name: Linux (${{ matrix.arch }}, ${{ matrix.libc == 'gnu' && 'glibc' || matrix.libc == 'musl' && 'musl' || 'glibc, OpenSSL' }})
     needs: gate
     strategy:
       matrix:
         arch: [x86_64, aarch64]
-        libc: [gnu, musl]
-    runs-on: ubuntu-24.04
+        libc: [gnu, musl, gnu-openssl]
+    runs-on: ${{ matrix.libc != 'gnu-openssl' && 'ubuntu-24.04' || matrix.arch == 'aarch64' && 'ubuntu-22.04-arm' || 'ubuntu-22.04' }}
     timeout-minutes: 30
     env:
-      TARGET: ${{ matrix.arch }}-unknown-linux-${{ matrix.libc }}
+      TARGET: ${{ matrix.arch }}-unknown-linux-${{ matrix.libc == 'musl' && 'musl' || 'gnu' }}
     steps:
       - uses: actions/checkout@3d3c42e5aac5ba805825da76410c181273ba90b1 # v7.0.1
         with:
@@ -98,21 +100,34 @@ jobs:
         run: test "$(git rev-parse HEAD)" = "$COMMIT"
       - uses: ./.github/actions/rust
         with:
-          build: ${{ env.TARGET }}
+          # gnu-openssl: another image and linker, so a cache of its own.
+          build: ${{ matrix.libc == 'gnu-openssl' && format('{0}-openssl', env.TARGET) || env.TARGET }}
       - uses: jdx/mise-action@138657d3802327733c2c415677eb495ff96a46ca # v5.6.0
         with:
-          install_args: zig github:rust-cross/cargo-zigbuild github:rust-secure-code/cargo-auditable syft
+          install_args: >-
+            ${{ matrix.libc != 'gnu-openssl' && 'zig github:rust-cross/cargo-zigbuild' || '' }}
+            github:rust-secure-code/cargo-auditable syft
           cache_save: ${{ github.ref == 'refs/heads/main' }}
       - name: Check the tag matches the version
         if: startsWith(env.TAG, 'v')
         run: test "$TAG" = "v$(cargo pkgid --manifest-path linux/Cargo.toml | sed 's/.*[#@]//')"
       # glibc: linked against glibc 2.28 or later (RHEL/Alma/Rocky 8, Debian 10, Ubuntu 18.10). musl: static. cargo
       # auditable embeds the list of crates in each binary, for `cargo audit bin` and SBOM scanners.
-      - run: cargo auditable zigbuild --locked --release --target "$TARGET${{ matrix.libc == 'gnu' && '.2.28' || '' }}"
+      - if: matrix.libc != 'gnu-openssl'
+        run: cargo auditable zigbuild --locked --release --target "$TARGET${{ matrix.libc == 'gnu' && '.2.28' || '' }}"
         working-directory: linux
         env:
           BT_HANDOFF_VERSION_SUFFIX: ${{ inputs.version-suffix }}
-      # No glibc newer than 2.28 and no library but glibc's; musl: static. Both: the list of crates.
+      - if: matrix.libc == 'gnu-openssl'
+        run: |
+          set -euo pipefail
+          dpkg -s libssl-dev pkg-config > /dev/null 2>&1 || { sudo apt-get update -q && sudo apt-get install -qy libssl-dev pkg-config; }
+          cargo auditable build --locked --release --target "$TARGET" --no-default-features --features openssl
+        working-directory: linux
+        env:
+          BT_HANDOFF_VERSION_SUFFIX: ${{ inputs.version-suffix }}
+      # No glibc newer than 2.28 and no library but glibc's; musl: static; gnu-openssl: glibc 2.35 and OpenSSL 3.
+      # All: the list of crates.
       - name: Check the binary
         run: scripts/check-binaries.sh ${{ matrix.libc }} "linux/target/$TARGET/release/bt-handoff"
       - name: Archive
@@ -125,12 +140,12 @@ jobs:
 
   # Signed with GitHub's Sigstore identity of this workflow: `gh attestation verify` checks a file was built here.
   attest-linux:
-    name: Attest Linux (${{ matrix.arch }}, ${{ matrix.libc == 'gnu' && 'glibc' || 'musl' }})
+    name: Attest Linux (${{ matrix.arch }}, ${{ matrix.libc == 'gnu' && 'glibc' || matrix.libc == 'musl' && 'musl' || 'glibc, OpenSSL' }})
     needs: linux
     strategy:
       matrix:
         arch: [x86_64, aarch64]
-        libc: [gnu, musl]
+        libc: [gnu, musl, gnu-openssl]
     runs-on: ubuntu-24.04
     timeout-minutes: 10
     permissions:
@@ -347,8 +362,10 @@ jobs:
       - run: |
           set -euo pipefail
           mkdir files && cd files
-          for name in SHA256SUMS SHA256SUMS.asc bt-handoff.apk bt-handoff-x86_64-linux-gnu.tar.gz \
-            bt-handoff-x86_64-linux-musl.tar.gz bt-handoff-aarch64-linux-gnu.tar.gz bt-handoff-aarch64-linux-musl.tar.gz; do
+          for name in SHA256SUMS SHA256SUMS.asc bt-handoff.apk; do
+            curl -fsSLO "$DOWNLOAD/$name"
+          done
+          for name in bt-handoff-{x86_64,aarch64}-linux-{gnu,musl,gnu-openssl}.tar.gz; do
             curl -fsSLO "$DOWNLOAD/$name"
           done
           export GNUPGHOME="$RUNNER_TEMP/gnupg"
