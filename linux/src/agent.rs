@@ -37,6 +37,17 @@ const HEARD_LOCALLY: Duration = Duration::from_mins(10);
 /// How long a claim waits for an answer before it goes through the relay too.
 const ESCALATE: Duration = Duration::from_millis(700);
 
+/// What a frame turned out to be.
+#[derive(Debug, Clone, Copy, PartialEq, Eq)]
+pub enum Heard {
+    /// Not the household's (or ours): dropped.
+    Nothing,
+    /// The household's, seen before through another transport.
+    Again,
+    /// The household's, first seen now.
+    New,
+}
+
 /// How a frame came.
 #[derive(Debug, Clone, Copy, PartialEq, Eq)]
 pub enum Via {
@@ -364,7 +375,9 @@ impl Agent {
 
     /// A frame from the local network: its sender is sent to directly from now on, when it is one of ours.
     pub async fn on_lan_frame(&self, bytes: &[u8], from: std::net::Ipv4Addr) {
-        if self.on_frame(bytes, Via::Lan).await
+        // Only a frame first seen now: a copy replayed from a forged address must not make this host send there
+        if self.on_frame(bytes, Via::Lan).await == Heard::New
+            && crate::net::is_local(from)
             && let Some(lan) = &self.lan
         {
             lan.heard(from);
@@ -372,6 +385,13 @@ impl Agent {
             let save = {
                 let mut inner = self.lock();
                 let last = inner.state.peers.insert(from.to_string(), now);
+                while inner.state.peers.len() > crate::net::MAX_PEERS {
+                    let Some(oldest) = inner.state.peers.iter().min_by_key(|(_, t)| **t).map(|(ip, _)| ip.clone())
+                    else {
+                        break;
+                    };
+                    inner.state.peers.remove(&oldest);
+                }
                 last.is_none_or(|t| now.saturating_sub(t) > 3600)
             };
             if save {
@@ -405,7 +425,14 @@ impl Agent {
         {
             let mut inner = self.lock();
             inner.state.peers.retain(|_, t| now.saturating_sub(*t) < REMEMBER_PEER_SECS);
-            peers.extend(inner.state.peers.keys().filter_map(|ip| ip.parse::<std::net::Ipv4Addr>().ok()));
+            peers.extend(
+                inner
+                    .state
+                    .peers
+                    .keys()
+                    .filter_map(|ip| ip.parse::<std::net::Ipv4Addr>().ok())
+                    .filter(|ip| crate::net::is_local(*ip)),
+            );
         }
         peers.retain(|ip| !me.contains(ip));
         peers.sort_unstable();
@@ -414,23 +441,23 @@ impl Agent {
         lan.set_known(peers);
     }
 
-    /// Says whether the frame was one of the household's, from another host (even when already seen).
-    pub async fn on_frame(&self, bytes: &[u8], via: Via) -> bool {
+    /// Says whether the frame was one of the household's, from another host, and whether it was new.
+    pub async fn on_frame(&self, bytes: &[u8], via: Via) -> Heard {
         let frame = match self.cfg.keys.decode(bytes) {
             Ok(f) => f,
             Err(e) => {
                 tracing::debug!("dropped a frame: {e}");
-                return false;
+                return Heard::Nothing;
             }
         };
         if frame.sender == self.me {
-            return false;
+            return Heard::Nothing;
         }
         if via != Via::Relay {
             self.lock().heard_locally.insert(frame.sender, Instant::now());
         }
         if !self.lock().dedupe.fresh(&frame, protocol::now_secs()) {
-            return true;
+            return Heard::Again;
         }
         tracing::debug!("received {:?} {} from {}", frame.kind, hex(&frame.device), hex(&frame.sender));
         let known = self.lock().state.names.contains_key(&hex(&frame.sender));
@@ -467,7 +494,7 @@ impl Agent {
         }
         let _ = self.frames.send(frame);
         self.bump();
-        true
+        Heard::New
     }
 
     async fn on_held(&self, frame: &Frame) {

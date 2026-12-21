@@ -15,6 +15,18 @@ pub const GROUP: Ipv4Addr = Ipv4Addr::new(239, 255, 43, 17);
 pub const PORT: u16 = 47417;
 /// How long a host heard on the local network is also sent to directly.
 const PEER_FOR: Duration = Duration::from_mins(10);
+/// Datagrams looked at per second, at most: a flood costs a bounded share of one core (each needs an HMAC), the rest
+/// is dropped unread.
+const RECEIVE_PER_SEC: u32 = 200;
+/// Addresses sent to directly, at most.
+pub const MAX_PEERS: usize = 32;
+
+/// An address a host of the household can have: private, link-local or CGNAT (Tailscale), never a public one, so
+/// that no frame can make this host send to the internet.
+pub fn is_local(ip: Ipv4Addr) -> bool {
+    let [a, b, ..] = ip.octets();
+    ip.is_private() || ip.is_link_local() || (a == 100 && (b & 0xC0) == 64)
+}
 
 pub struct Lan {
     socket: UdpSocket,
@@ -42,7 +54,15 @@ impl Lan {
 
     /// A frame of the household came from this address.
     pub fn heard(&self, from: Ipv4Addr) {
-        self.peers.lock().unwrap_or_else(std::sync::PoisonError::into_inner).insert(from, Instant::now());
+        if !is_local(from) {
+            return;
+        }
+        let mut peers = self.peers.lock().unwrap_or_else(std::sync::PoisonError::into_inner);
+        peers.insert(from, Instant::now());
+        while peers.len() > MAX_PEERS {
+            let Some(oldest) = peers.iter().min_by_key(|(_, t)| **t).map(|(ip, _)| *ip) else { break };
+            peers.remove(&oldest);
+        }
     }
 
     pub fn set_known(&self, known: Vec<Ipv4Addr>) {
@@ -67,8 +87,19 @@ impl Lan {
 
     pub async fn receive(self: Arc<Self>, tx: mpsc::Sender<(Vec<u8>, Ipv4Addr)>) {
         let mut buf = [0u8; 512];
+        let mut second = Instant::now();
+        let mut taken = 0u32;
         loop {
             match self.socket.recv_from(&mut buf).await {
+                Ok(_)
+                    if {
+                        if second.elapsed() >= Duration::from_secs(1) {
+                            second = Instant::now();
+                            taken = 0;
+                        }
+                        taken += 1;
+                        taken > RECEIVE_PER_SEC
+                    } => {}
                 Ok((n, SocketAddr::V4(from))) => {
                     let _ = tx.send((buf.get(..n).unwrap_or_default().to_vec(), *from.ip())).await;
                 }
@@ -100,6 +131,21 @@ pub fn tailscale_peers() -> (Vec<Ipv4Addr>, Vec<Ipv4Addr>) {
             .collect()
     });
     (peers, status.get("Self").map_or_else(Vec::new, ips))
+}
+
+#[cfg(test)]
+mod tests {
+    use super::*;
+
+    #[test]
+    fn local_addresses_only() {
+        for ip in ["192.168.13.53", "10.1.2.3", "172.16.0.1", "100.101.0.2", "169.254.1.1"] {
+            assert!(is_local(ip.parse().unwrap()), "{ip}");
+        }
+        for ip in ["8.8.8.8", "100.128.0.1", "1.1.1.1", "239.255.43.17", "255.255.255.255"] {
+            assert!(!is_local(ip.parse().unwrap()), "{ip}");
+        }
+    }
 }
 
 /// Sends and receives frames through an ntfy-compatible relay, on threads of its own (blocking HTTP).

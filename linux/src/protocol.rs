@@ -193,10 +193,10 @@ impl Keys {
         if vt >> 4 != VERSION {
             return Err(DecodeError::Version(vt >> 4));
         }
-        let want: [u8; TAG] = prefix(&hmac(&self.frame_key, &[body]));
-        if want != tag {
-            return Err(DecodeError::Tag);
-        }
+        // In constant time: how much of a forged tag was right must not show in how long the check took
+        let Ok(mut mac) = Hmac::<Sha256>::new_from_slice(&self.frame_key) else { unreachable!("any key length") };
+        mac.update(body);
+        mac.verify_truncated_left(tag).map_err(|_| DecodeError::Tag)?;
         let kind = Kind::from_u8(vt & 0x0F).ok_or(DecodeError::Kind(vt & 0x0F))?;
         Ok(Frame {
             kind,
@@ -425,6 +425,47 @@ mod tests {
             payload: vec![],
         });
         assert_eq!(other.decode(&b), Err(DecodeError::Tag));
+    }
+
+    #[test]
+    fn garbage_never_panics() {
+        let k = keys();
+        let good =
+            k.encode(&Frame { kind: Kind::Held, sender: [1; 4], time: 5, seq: 0, device: [9; 4], payload: vec![] });
+        let mut state = 0x9E37_79B9_u32;
+        let mut names = Names::default();
+        for len in 0..600 {
+            for _ in 0..20 {
+                let bytes: Vec<u8> = (0..len)
+                    .map(|_| {
+                        state ^= state << 13;
+                        state ^= state >> 17;
+                        state ^= state << 5;
+                        state.to_le_bytes()[0]
+                    })
+                    .collect();
+                assert!(k.decode(&bytes).is_err());
+                assert_eq!(k.open_relay(&to_text(&bytes)), None);
+            }
+            // A real frame cut short or grown is no frame either
+            if len < good.len() {
+                assert!(k.decode(good.get(..len).unwrap()).is_err());
+            }
+        }
+        // Name parts with every head byte: never a panic, never more than 32 bytes
+        for head in 0..=255u8 {
+            let f = Frame {
+                kind: Kind::Name,
+                sender: [2; 4],
+                time: 1,
+                seq: head,
+                device: [head, 1, 2, 3],
+                payload: vec![4; 4],
+            };
+            if let Some(n) = names.add(&f) {
+                assert!(n.len() <= MAX_NAME);
+            }
+        }
     }
 
     #[test]
