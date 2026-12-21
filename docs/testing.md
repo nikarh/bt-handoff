@@ -13,9 +13,10 @@ user service. `bt-handoff init` once (or `bt-handoff init --key KEY` to join an 
 
 1. Install: with the phone on adb, `ANDROID_SERIAL=<ip:port> mise run android:install`; or copy
    `android/app/build/outputs/apk/debug/app-debug.apk` to the phone and open it.
-2. Open BT handoff → **Grant Bluetooth permissions**.
-3. Name the phone, paste the key from `bt-handoff key` (over adb:
-   `adb shell input text "$(bt-handoff key)"` with the key field focused), **Save**.
+2. Open BT handoff → **Allow** (Bluetooth access).
+3. Settings (the gear) → **Name** to name the phone; **Household key** → paste the key from `bt-handoff key` (over
+   adb: `adb shell input text "$(bt-handoff key)"` with the key field focused) → **Save**. Or **Scan a code** of
+   `bt-handoff pair`.
 4. Turn Bluetooth on. Pull down Quick Settings → edit → add the **Handoff** tile.
 
 **Devices.** Each device to move must be paired with every host it moves between (`bluetoothctl` → `scan on`,
@@ -34,9 +35,9 @@ host can't be moved this way.
 | 6 | Wait 60 s after a move, then on the old host connect them by hand | it works (the refusal has expired) |
 | 7 | Same as 3 and 4 with the JBL speaker | the same |
 | 8 | **Bluetooth only**: Wi-Fi off on both (laptop: `nmcli radio wifi off`; phone: airplane mode, then Bluetooth back on). Repeat 3 and 4 | the same, a few seconds slower |
-| 9 | **Different networks**: phone on mobile data, laptop on Wi-Fi, Bluetooth on both but the hosts in different rooms. Set the same relay on both (`relay = "https://ntfy.sh"` in the config, then `systemctl --user restart bt-handoff`; the Relay field on the phone). Repeat 3 and 4 | the same |
+| 9 | **Different networks**: phone on mobile data, laptop on Wi-Fi, Bluetooth on both but the hosts in different rooms. Set the same relay on both (`relay = "https://ntfy.sh"` in the config, then `systemctl --user restart bt-handoff`; Settings → **Relay** on the phone). Repeat 3 and 4 | the same |
 | 10 | Phone screen off and locked. Repeat 3 | the phone still lets go (slower over BLE alone with the screen off) |
-| 11 | Gamepad connected to the laptop. On the phone: picker | it's listed as on the laptop, but without root the phone can't take it (HID needs the root helper or, later, Shizuku) |
+| 11 | Gamepad connected to the laptop. On the phone: picker | without root it isn't listed (HID needs the root helper or, later, Shizuku); with **Use root** on and granted, it's listed as on the laptop |
 | 12 | Gamepad on the laptop, `bt-handoff take` it on another Linux host | moves; pressing its home button doesn't bring it back to the first laptop for 60 s |
 
 For test 9 with the hosts close together, BLE may answer first: that's fine, but to be sure the relay works, turn
