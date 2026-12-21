@@ -72,8 +72,9 @@ may still be letting go). On success send HELD.
 device, send RELEASED, show "<device> moved to <host>". Then refuse the device's own reconnects — it usually pages
 the last host it was connected to — until HELD for it arrives from another host, or 60 s pass.
 
-**Names.** HELLO is sent on start, and in reply to frames from a sender whose name isn't known (at most once a
-minute per sender), over the local network and the relay. Names are remembered, so a host known once is named even
+**Names.** HELLO is sent on start; in reply to frames from a sender whose name isn't known; and in reply to a
+HELLO that brings a new or changed name, so a host that starts later learns the names of those already running. At
+most once a minute per sender, over the local network and the relay. Names are remembered, so a host known once is named even
 when only BLE reaches it.
 
 **Picker.** Lists the devices paired on this host. When it opens, the host sends WHERE (zeros) and shows each device
