@@ -2,19 +2,21 @@
 # Checks release binaries without running them, so that it works for an architecture the machine can't run.
 # gnu: they need no glibc newer than 2.28 and no library but glibc's own (the glibc image carries only those, see
 # Dockerfile.ci; a -sys crate that found a system library with pkg-config would show here). musl: they are static.
-# Both: they carry the list of crates they are built from (cargo-auditable's .dep-v0 section).
+# gnu-openssl: no glibc newer than 2.35, and no library but glibc's, OpenSSL 3's and libgcc_s (unwinding). All: they
+# carry the list of crates they are built from (cargo-auditable's .dep-v0 section).
 #
-#   scripts/check-binaries.sh <gnu|musl> <binary>...
+#   scripts/check-binaries.sh <gnu|musl|gnu-openssl> <binary>...
 set -euo pipefail
 
 if [[ $# -lt 2 ]]; then
-  echo "usage: $0 <gnu|musl> <binary>..." >&2
+  echo "usage: $0 <gnu|musl|gnu-openssl> <binary>..." >&2
   exit 2
 fi
 libc=$1
 shift
-case "${libc}" in gnu | musl) ;; *) echo "unknown C library: ${libc}" >&2 && exit 2 ;; esac
+case "${libc}" in gnu | musl | gnu-openssl) ;; *) echo "unknown C library: ${libc}" >&2 && exit 2 ;; esac
 glibc=2.28
+[[ ${libc} != gnu-openssl ]] || glibc=2.35
 export LC_ALL=C
 
 failed=
@@ -33,9 +35,13 @@ for binary in "$@"; do
     continue
   fi
   grep -qx 'libc.so.6' < <(needed "${binary}") || fail "${binary}" "not linked against glibc"
+  if [[ ${libc} == gnu-openssl ]]; then
+    grep -qx 'libssl.so.3' < <(needed "${binary}") || fail "${binary}" "not linked against OpenSSL 3"
+  fi
   while IFS= read -r library; do
     case "${library}" in
       libc.so.6 | libm.so.6 | libpthread.so.0 | libdl.so.2 | librt.so.1 | ld-linux-*) ;;
+      libssl.so.3 | libcrypto.so.3 | libgcc_s.so.1) [[ ${libc} == gnu-openssl ]] || fail "${binary}" "needs ${library}" ;;
       *) fail "${binary}" "needs ${library}, which is not glibc's" ;;
     esac
   done < <(needed "${binary}")

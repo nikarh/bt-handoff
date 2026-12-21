@@ -83,6 +83,53 @@ fn hmac(key: &[u8], parts: &[&[u8]]) -> [u8; 32] {
     mac.finalize().into_bytes().into()
 }
 
+/// AES-256-GCM, no associated data: the ciphertext with its 16-byte tag after it.
+#[cfg(not(feature = "openssl"))]
+mod aead {
+    use ring::aead::{AES_256_GCM, Aad, LessSafeKey, Nonce, UnboundKey};
+
+    fn cipher(key: &[u8; 32]) -> LessSafeKey {
+        let Ok(key) = UnboundKey::new(&AES_256_GCM, key) else { unreachable!("the key is 32 bytes") };
+        LessSafeKey::new(key)
+    }
+
+    pub fn seal(key: &[u8; 32], nonce: [u8; 12], plain: &[u8]) -> Vec<u8> {
+        let mut body = plain.to_vec();
+        let n = Nonce::assume_unique_for_key(nonce);
+        if cipher(key).seal_in_place_append_tag(n, Aad::empty(), &mut body).is_err() {
+            unreachable!("a frame is far shorter than AES-GCM's limit");
+        }
+        body
+    }
+
+    pub fn open(key: &[u8; 32], nonce: &[u8], sealed: &[u8]) -> Option<Vec<u8>> {
+        let n = Nonce::try_assume_unique_for_key(nonce).ok()?;
+        let mut body = sealed.to_vec();
+        Some(cipher(key).open_in_place(n, Aad::empty(), &mut body).ok()?.to_vec())
+    }
+}
+
+/// AES-256-GCM, no associated data: the ciphertext with its 16-byte tag after it.
+#[cfg(feature = "openssl")]
+mod aead {
+    use openssl::symm::{Cipher, decrypt_aead, encrypt_aead};
+
+    pub fn seal(key: &[u8; 32], nonce: [u8; 12], plain: &[u8]) -> Vec<u8> {
+        let mut tag = [0u8; 16];
+        let Ok(mut body) = encrypt_aead(Cipher::aes_256_gcm(), key, Some(&nonce), &[], plain, &mut tag) else {
+            unreachable!("a frame is far shorter than AES-GCM's limit");
+        };
+        body.extend_from_slice(&tag);
+        body
+    }
+
+    /// OpenSSL checks the tag in constant time (`CRYPTO_memcmp`).
+    pub fn open(key: &[u8; 32], nonce: &[u8], sealed: &[u8]) -> Option<Vec<u8>> {
+        let (body, tag) = sealed.split_at_checked(sealed.len().checked_sub(16)?)?;
+        decrypt_aead(Cipher::aes_256_gcm(), key, Some(nonce), &[], body, tag).ok()
+    }
+}
+
 fn prefix<const N: usize>(b: &[u8; 32]) -> [u8; N] {
     let mut out = [0; N];
     out.copy_from_slice(b.get(..N).unwrap_or_default());
@@ -123,13 +170,6 @@ impl Keys {
         s
     }
 
-    fn relay_cipher(&self) -> ring::aead::LessSafeKey {
-        let Ok(key) = ring::aead::UnboundKey::new(&ring::aead::AES_256_GCM, &self.relay_key) else {
-            unreachable!("the key is 32 bytes")
-        };
-        ring::aead::LessSafeKey::new(key)
-    }
-
     /// A frame for the relay, which only passes it on: encrypted (AES-256-GCM, a random nonce), as unpadded
     /// base64url of nonce ‖ ciphertext ‖ tag.
     pub fn seal_relay(&self, frame: &[u8]) -> String {
@@ -142,12 +182,7 @@ impl Keys {
 
     fn seal_relay_with(&self, frame: &[u8], nonce: [u8; 12]) -> String {
         let mut out = nonce.to_vec();
-        let mut body = frame.to_vec();
-        let n = ring::aead::Nonce::assume_unique_for_key(nonce);
-        if self.relay_cipher().seal_in_place_append_tag(n, ring::aead::Aad::empty(), &mut body).is_err() {
-            unreachable!("a frame is far shorter than AES-GCM's limit");
-        }
-        out.extend_from_slice(&body);
+        out.extend_from_slice(&aead::seal(&self.relay_key, nonce, frame));
         to_text(&out)
     }
 
@@ -158,10 +193,7 @@ impl Keys {
             return None;
         }
         let (nonce, body) = bytes.split_at(12);
-        let n = ring::aead::Nonce::try_assume_unique_for_key(nonce).ok()?;
-        let mut body = body.to_vec();
-        let plain = self.relay_cipher().open_in_place(n, ring::aead::Aad::empty(), &mut body).ok()?;
-        Some(plain.to_vec())
+        aead::open(&self.relay_key, nonce, body)
     }
 
     pub fn encode(&self, f: &Frame) -> Vec<u8> {

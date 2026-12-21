@@ -9,9 +9,11 @@
 2. Review and merge it. The **Release** workflow tags the merge commit, creates the GitHub release with the notes,
    and runs Publish.
 3. The **Publish** workflow publishes only a tag whose commit is on `main`. It builds:
-   - the daemon for x86_64 and aarch64 with zig and cargo-auditable, which embeds the list of crates in the binary:
-     linked against glibc 2.28, and static with musl. It checks that the glibc builds need no newer glibc and no
-     library but glibc's own, that the musl builds are static, and that both carry their crates;
+   - the daemon for x86_64 and aarch64 with cargo-auditable, which embeds the list of crates in the binary: with zig,
+     linked against glibc 2.28 and static with musl (TLS and AES-GCM by ring); and natively on Ubuntu 22.04 with
+     the system's OpenSSL 3 (`--no-default-features --features openssl`). It checks that the glibc builds need no
+     newer glibc (2.28; 2.35 for OpenSSL) and no library but glibc's own (and OpenSSL 3's and libgcc_s), that the
+     musl builds are static, and that all carry their crates;
    - the app, unsigned, with Gradle. A job of its own, holding nothing but the Android keystore, signs it with the
      runner's `apksigner` (APK signature schemes v2 and v3) and checks the signature is the certificate in
      [`apk-signing-cert.sha256`](apk-signing-cert.sha256).
@@ -36,8 +38,9 @@ the newest file:
 | Asset | Contents |
 | --- | --- |
 | `bt-handoff-x86_64-linux-gnu.tar.gz`, `bt-handoff-aarch64-linux-gnu.tar.gz` | The daemon linked against glibc (2.28 or later: RHEL/Alma/Rocky 8, Debian 10, Ubuntu 18.10 and newer) |
+| `bt-handoff-x86_64-linux-gnu-openssl.tar.gz`, `bt-handoff-aarch64-linux-gnu-openssl.tar.gz` | The daemon linked against glibc 2.35 and the system's OpenSSL 3 (Debian 12, Ubuntu 22.04, RHEL 9, Fedora and newer) |
 | `bt-handoff-x86_64-linux-musl.tar.gz`, `bt-handoff-aarch64-linux-musl.tar.gz` | The static daemon (musl), for any Linux |
-| `bt-handoff-<arch>-linux-<gnu\|musl>.tar.gz.spdx.json` | The SBOM of each archive (SPDX 2.3 JSON, by Syft): the crates its binary is built from |
+| `bt-handoff-<arch>-linux-<gnu\|gnu-openssl\|musl>.tar.gz.spdx.json` | The SBOM of each archive (SPDX 2.3 JSON, by Syft): the crates its binary is built from |
 | `bt-handoff.apk` | The Android app (Android 12 or later), signed with the release key |
 | `SHA256SUMS`, `SHA256SUMS.asc` | Checksums of all of the above and their detached GPG signature |
 
