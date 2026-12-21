@@ -48,6 +48,13 @@ class Store(
         get() = prefs.getBoolean(USE_ROOT, false)
         set(v) = prefs.edit { putBoolean(USE_ROOT, v) }
 
+    /**
+     * Debug builds only: simulated Bluetooth devices instead of the phone's (bt/Simulated.kt), with the addresses of
+     * those connected at the start, comma-separated. Null when off. Set by demo/ through `run-as`.
+     */
+    val simulate: String?
+        get() = prefs.getString(SIMULATE, null)
+
     fun household(): Household? = Household.parseKey(key)?.let(::Household)
 
     fun names(): Map<Int, String> = namePrefs.all.mapNotNull { (k, v) -> k.toLongOrNull(16)?.toInt()?.let { it to v.toString() } }.toMap()
@@ -101,5 +108,6 @@ class Store(
         const val RELAY = "relay"
         const val RELAY_ALWAYS = "relay_always"
         const val USE_ROOT = "use_root"
+        const val SIMULATE = "simulate"
     }
 }

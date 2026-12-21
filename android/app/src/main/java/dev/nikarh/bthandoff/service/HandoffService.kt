@@ -8,6 +8,7 @@ import android.app.PendingIntent
 import android.app.Service
 import android.content.Context
 import android.content.Intent
+import android.content.pm.ApplicationInfo
 import android.content.pm.PackageManager
 import android.content.pm.ServiceInfo
 import android.net.ConnectivityManager
@@ -19,6 +20,7 @@ import dev.nikarh.bthandoff.R
 import dev.nikarh.bthandoff.bt.OrdinaryControl
 import dev.nikarh.bthandoff.bt.Registry
 import dev.nikarh.bthandoff.bt.RootControl
+import dev.nikarh.bthandoff.bt.Simulated
 import dev.nikarh.bthandoff.core.Agent
 import dev.nikarh.bthandoff.core.LocalDevice
 import dev.nikarh.bthandoff.core.Route
@@ -108,7 +110,16 @@ class HandoffService : Service() {
                 },
             )
         registry = reg
-        devices = reg::devices
+        // Debug builds can simulate the devices, for the recordings in demo/ (bt/Simulated.kt)
+        val debuggable = applicationInfo.flags and ApplicationInfo.FLAG_DEBUGGABLE != 0
+        val sim =
+            store.simulate.takeIf { debuggable }?.let { connected ->
+                Simulated(connected.split(',').filter { it.isNotBlank() }.toSet()) { mac, on ->
+                    if (on) store.connected(mac)
+                    agent?.onConnection(mac, on)
+                }
+            }
+        devices = sim?.let { it::devices } ?: reg::devices
         val deliver: (ByteArray) -> Unit = { b -> s.launch { agent?.receive(b) } }
         val bleT = reg.adapter?.let { Ble(it, deliver) }
         ble = bleT
@@ -132,9 +143,9 @@ class HandoffService : Service() {
         relay = relayT
         s.launch {
             // su only when the user turned root on: it may show a Superuser prompt.
-            val r = if (store.useRoot) RootControl.start(this@HandoffService) else null
+            val r = if (store.useRoot && sim == null) RootControl.start(this@HandoffService) else null
             root = r
-            val control = r ?: OrdinaryControl(reg)
+            val control = sim ?: r ?: OrdinaryControl(reg)
             val a =
                 Agent(
                     household,
@@ -153,13 +164,14 @@ class HandoffService : Service() {
                 )
             agent = a
             agent0.value = a
-            a.setDevices(reg.devices())
+            a.setDevices(devices())
             reg.start()
             bleT?.start()
             runCatching { lanT.start() }.onFailure { Log.w(TAG, "LAN: $it") }
             relayT?.start()
             watchNetworks()
             a.start()
+            sim?.initiallyConnected?.forEach { a.onConnection(it, true) }
             status.value = Status(running = true, tier = control.tier, bluetooth = reg.enabled, note = "")
         }
     }
