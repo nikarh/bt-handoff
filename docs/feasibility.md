@@ -30,9 +30,19 @@ for that reason.
 | `getConnectionPolicy` / `setConnectionPolicy` (refuse auto-reconnect) | needs `BLUETOOTH_PRIVILEGED` | yes |
 | BLE advertising, extended advertising (1650 bytes) | yes (`BLUETOOTH_ADVERTISE`) | yes |
 
-An ordinary app can't move a headset whole (hands-free needs `MODIFY_PHONE_STATE` on the phone) and can't refuse
-reconnects, so Android needs a helper running as the shell user (Shizuku, or started over adb) or as root. Both are
-the same code: a process started through `app_process`, like `probe/android/.../Main.java`.
+On a real bonded headset (not in range), as an ordinary app with the default hidden API policy: `A2DP.connect`
+returns true and the stack starts paging it, `A2DP.disconnect` cancels it. Gadgetbridge uses the same hidden calls
+for the audio of the watches it supports.
+
+So, by what each kind of process can do:
+
+| | Ordinary app | Shizuku (shell user, no root) | Root |
+|---|---|---|---|
+| Release an audio device (A2DP + hands-free disconnect) | yes | yes | yes |
+| Take an audio device | A2DP connect; AOSP's PhonePolicy then connects the other allowed profiles (to confirm on a device) | yes | yes |
+| Refuse its reconnects after giving it away | only after the fact: disconnect it again as soon as it connects | connection policy | connection policy |
+| Release or take a HID device (gamepad, keyboard) | no | yes | yes |
+| Works after a reboot without Wi-Fi | yes | no: Shizuku is started over Wireless debugging | yes |
 
 ## BLE between the phone and the laptop
 
