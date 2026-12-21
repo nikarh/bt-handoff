@@ -80,11 +80,17 @@ pub fn qr_json(text: &str) -> Result<String, String> {
     Ok(serde_json::json!({ "qr": rows }).to_string())
 }
 
-/// A QR code for the terminal, two rows of modules per line.
-pub fn render_qr(text: &str) -> Result<String, String> {
+/// A QR code for the terminal, two rows of modules per line, dark modules drawn in the text's colour. With `colour`,
+/// black on white whatever the terminal's colours (ANSI, as `qrencode -t ansiutf8`), so it scans on a dark terminal
+/// as on a light one.
+pub fn render_qr(text: &str, colour: bool) -> Result<String, String> {
     use qrcode::render::unicode::Dense1x2;
     let code = qrcode::QrCode::new(text.as_bytes()).map_err(|e| e.to_string())?;
-    Ok(code.render::<Dense1x2>().dark_color(Dense1x2::Light).light_color(Dense1x2::Dark).quiet_zone(true).build())
+    let plain = code.render::<Dense1x2>().quiet_zone(true).build();
+    if !colour {
+        return Ok(plain);
+    }
+    Ok(plain.lines().map(|line| format!("\x1b[30;47m{line}\x1b[0m")).collect::<Vec<_>>().join("\n"))
 }
 
 struct Service;
@@ -219,7 +225,12 @@ mod tests {
 
     #[test]
     fn renders() {
-        let qr = render_qr(&key_qr_text("AAECAwQFBgcICQoLDA0ODxAREhMUFRYXGBkaGxwdHh8")).unwrap();
-        assert!(qr.lines().count() > 10);
+        let text = key_qr_text("AAECAwQFBgcICQoLDA0ODxAREhMUFRYXGBkaGxwdHh8");
+        let plain = render_qr(&text, false).unwrap();
+        assert!(plain.lines().count() > 10);
+        assert!(!plain.contains('\x1b'));
+        let coloured = render_qr(&text, true).unwrap();
+        assert_eq!(coloured.lines().count(), plain.lines().count());
+        assert!(coloured.lines().all(|l| l.starts_with("\x1b[30;47m") && l.ends_with("\x1b[0m")));
     }
 }
