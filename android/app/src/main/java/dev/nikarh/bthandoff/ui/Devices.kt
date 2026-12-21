@@ -4,10 +4,10 @@ import android.content.Intent
 import android.provider.Settings
 import androidx.compose.animation.animateColorAsState
 import androidx.compose.foundation.background
+import androidx.compose.foundation.clickable
 import androidx.compose.foundation.layout.Arrangement
 import androidx.compose.foundation.layout.Box
 import androidx.compose.foundation.layout.Column
-import androidx.compose.foundation.layout.PaddingValues
 import androidx.compose.foundation.layout.Row
 import androidx.compose.foundation.layout.Spacer
 import androidx.compose.foundation.layout.fillMaxWidth
@@ -17,7 +17,6 @@ import androidx.compose.foundation.layout.size
 import androidx.compose.foundation.layout.width
 import androidx.compose.foundation.shape.CircleShape
 import androidx.compose.material3.CircularProgressIndicator
-import androidx.compose.material3.FilledTonalButton
 import androidx.compose.material3.Icon
 import androidx.compose.material3.MaterialTheme
 import androidx.compose.material3.OutlinedButton
@@ -103,8 +102,8 @@ fun rememberShownOrder(devices: List<DeviceState>): List<DeviceState> {
     return shown
 }
 
-/** The width of a row's action: "Move here", the progress while moving, the mark of a device here. */
-private val ACTION_WIDTH = 116.dp
+/** The spinner's place at the end of a row: kept in every state, so the text never shifts. */
+private val SPINNER_SLOT = 24.dp
 
 /** A device row's height: 72 dp, or its two lines of text and 8 dp above and below when the font is larger. */
 @Composable
@@ -114,7 +113,7 @@ fun deviceRowHeight(): Dp {
     return maxOf(72.dp, text + 16.dp)
 }
 
-/** A device: its icon, name, where it is, and "Move here". The same height and places in every state. */
+/** A device: its icon, name and where it is; a tap moves it here. The same height and places in every state. */
 @Composable
 fun DeviceRow(
     d: DeviceState,
@@ -136,7 +135,11 @@ fun DeviceRow(
     val glyph by animateColorAsState(if (here) colors.onPrimaryContainer else colors.onSurfaceVariant, label = "glyph")
     val statusColor by animateColorAsState(if (here) colors.primary else colors.onSurfaceVariant, label = "status")
     Row(
-        modifier.fillMaxWidth().height(deviceRowHeight()).padding(horizontal = horizontalPadding),
+        modifier
+            .fillMaxWidth()
+            .height(deviceRowHeight())
+            .clickable(enabled = !here && !d.moving, onClickLabel = "Move here", onClick = onMove)
+            .padding(horizontal = horizontalPadding),
         verticalAlignment = Alignment.CenterVertically,
     ) {
         Box(Modifier.size(40.dp).clip(CircleShape).background(circle), contentAlignment = Alignment.Center) {
@@ -165,31 +168,8 @@ fun DeviceRow(
             )
         }
         Spacer(Modifier.width(16.dp))
-        Box(Modifier.width(ACTION_WIDTH).height(40.dp), contentAlignment = Alignment.Center) {
-            when {
-                d.moving -> {
-                    CircularProgressIndicator(Modifier.size(24.dp), strokeWidth = 2.5.dp)
-                }
-
-                here -> {
-                    Icon(
-                        painterResource(R.drawable.ic_check),
-                        contentDescription = null,
-                        tint = colors.primary,
-                        modifier = Modifier.size(24.dp),
-                    )
-                }
-
-                else -> {
-                    FilledTonalButton(
-                        onClick = onMove,
-                        modifier = Modifier.width(ACTION_WIDTH).height(40.dp),
-                        contentPadding = PaddingValues(horizontal = 12.dp),
-                    ) {
-                        Text("Move here", maxLines = 1, style = MaterialTheme.typography.labelLarge)
-                    }
-                }
-            }
+        Box(Modifier.size(SPINNER_SLOT), contentAlignment = Alignment.Center) {
+            if (d.moving) CircularProgressIndicator(Modifier.size(SPINNER_SLOT), strokeWidth = 2.5.dp)
         }
     }
 }
@@ -242,6 +222,6 @@ fun controlNote(l: Listing): String =
     when {
         !l.running -> l.note.ifEmpty { "Starting…" }
         !l.bluetooth -> "Bluetooth is off: it is turned on when you move a device here"
-        l.tier == "root" -> "With root: headphones, speakers, gamepads and keyboards"
-        else -> "Headphones and speakers. Gamepads and keyboards need root."
+        l.tier == "root" -> "Tap a device to move it here: headphones, speakers, gamepads and keyboards"
+        else -> "Tap a device to move it here. Gamepads and keyboards need root."
     }
