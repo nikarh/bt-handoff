@@ -28,6 +28,10 @@ const ADVERT_SECS: u64 = 3;
 const HELD_FRESH: Duration = Duration::from_hours(6);
 const HELLO_EVERY: Duration = Duration::from_secs(60);
 const WHERE_WAIT: Duration = Duration::from_millis(1500);
+/// How often the hosts to send to directly are looked for again (Tailscale, names in `peers`).
+const PEERS_EVERY: Duration = Duration::from_secs(60);
+/// How long an address a host was heard from is remembered.
+const REMEMBER_PEER_SECS: u64 = 30 * 24 * 3600;
 
 pub struct Agent {
     cfg: Config,
@@ -56,6 +60,7 @@ struct Inner {
     names: protocol::Names,
     scan_until: Option<Instant>,
     scanning: bool,
+    peers_at: Option<Instant>,
 }
 
 #[derive(Debug, Serialize)]
@@ -102,12 +107,17 @@ impl Agent {
                 names: protocol::Names::default(),
                 scan_until: None,
                 scanning: false,
+                peers_at: None,
             }),
         })
     }
 
     fn lock(&self) -> MutexGuard<'_, Inner> {
         self.inner.lock().unwrap_or_else(std::sync::PoisonError::into_inner)
+    }
+
+    pub fn adapter(&self) -> &str {
+        &self.adapter
     }
 
     pub fn name(&self) -> &str {
@@ -227,6 +237,7 @@ impl Agent {
             let _ = self.bluez.set_blocked(path, false).await;
         }
         self.save();
+        self.refresh_peers().await;
         self.send(Kind::Hello, NO_DEVICE).await;
         for d in self.movable().await.into_iter().filter(|d| d.connected) {
             self.send(Kind::Held, self.cfg.keys.device_id(&d.mac)).await;
@@ -263,6 +274,9 @@ impl Agent {
         if let Some(lan) = &self.lan {
             lan.join();
         }
+        if self.lock().peers_at.is_none_or(|t| t.elapsed() >= PEERS_EVERY) {
+            self.refresh_peers().await;
+        }
         self.update_scan().await;
     }
 
@@ -289,6 +303,9 @@ impl Agent {
             return;
         }
         match self.bluez.discovery(&self.adapter, want).await {
+            // BlueZ already has it so for this client: what was wanted
+            Err(e) if want && e.to_string().contains("InProgress") => self.lock().scanning = true,
+            Err(e) if !want && e.to_string().contains("No discovery started") => self.lock().scanning = false,
             Ok(()) => {
                 tracing::debug!("BLE scan {}", if want { "on" } else { "off" });
                 self.lock().scanning = want;
@@ -302,16 +319,72 @@ impl Agent {
         self.update_scan().await;
     }
 
-    pub async fn on_frame(&self, bytes: &[u8]) {
+    /// A frame from the local network: its sender is sent to directly from now on, when it is one of ours.
+    pub async fn on_lan_frame(&self, bytes: &[u8], from: std::net::Ipv4Addr) {
+        if self.on_frame(bytes).await
+            && let Some(lan) = &self.lan
+        {
+            lan.heard(from);
+            let now = protocol::now_secs();
+            let save = {
+                let mut inner = self.lock();
+                let last = inner.state.peers.insert(from.to_string(), now);
+                last.is_none_or(|t| now.saturating_sub(t) > 3600)
+            };
+            if save {
+                self.save();
+                self.refresh_peers().await;
+            }
+        }
+    }
+
+    /// Where to send directly besides multicast: the configured peers, the tailnet, and addresses heard lately.
+    async fn refresh_peers(&self) {
+        let Some(lan) = &self.lan else { return };
+        self.lock().peers_at = Some(Instant::now());
+        let tailscale = self.cfg.tailscale;
+        let (mut peers, me) =
+            tokio::task::spawn_blocking(
+                move || if tailscale { crate::net::tailscale_peers() } else { (vec![], vec![]) },
+            )
+            .await
+            .unwrap_or_default();
+        for host in &self.cfg.peers {
+            match tokio::net::lookup_host((host.as_str(), crate::net::PORT)).await {
+                Ok(addrs) => peers.extend(addrs.filter_map(|a| match a.ip() {
+                    std::net::IpAddr::V4(ip) => Some(ip),
+                    std::net::IpAddr::V6(_) => None,
+                })),
+                Err(e) => tracing::debug!("peer {host}: {e}"),
+            }
+        }
+        let now = protocol::now_secs();
+        {
+            let mut inner = self.lock();
+            inner.state.peers.retain(|_, t| now.saturating_sub(*t) < REMEMBER_PEER_SECS);
+            peers.extend(inner.state.peers.keys().filter_map(|ip| ip.parse::<std::net::Ipv4Addr>().ok()));
+        }
+        peers.retain(|ip| !me.contains(ip));
+        peers.sort_unstable();
+        peers.dedup();
+        tracing::debug!("sending directly to {peers:?}");
+        lan.set_known(peers);
+    }
+
+    /// Says whether the frame was one of the household's, from another host (even when already seen).
+    pub async fn on_frame(&self, bytes: &[u8]) -> bool {
         let frame = match self.cfg.keys.decode(bytes) {
             Ok(f) => f,
             Err(e) => {
                 tracing::debug!("dropped a frame: {e}");
-                return;
+                return false;
             }
         };
-        if frame.sender == self.me || !self.lock().dedupe.fresh(&frame, protocol::now_secs()) {
-            return;
+        if frame.sender == self.me {
+            return false;
+        }
+        if !self.lock().dedupe.fresh(&frame, protocol::now_secs()) {
+            return true;
         }
         tracing::debug!("received {:?} {} from {}", frame.kind, hex(&frame.device), hex(&frame.sender));
         let known = self.lock().state.names.contains_key(&hex(&frame.sender));
@@ -348,6 +421,7 @@ impl Agent {
         }
         let _ = self.frames.send(frame);
         self.bump();
+        true
     }
 
     async fn on_held(&self, frame: &Frame) {

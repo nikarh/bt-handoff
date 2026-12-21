@@ -1,9 +1,10 @@
 //! The local network (UDP multicast) and the relay (ntfy-compatible).
 
+use std::collections::HashMap;
 use std::io::BufRead as _;
-use std::net::{Ipv4Addr, SocketAddrV4};
-use std::sync::Arc;
-use std::time::Duration;
+use std::net::{Ipv4Addr, SocketAddr, SocketAddrV4};
+use std::sync::{Arc, Mutex};
+use std::time::{Duration, Instant};
 
 use tokio::net::UdpSocket;
 use tokio::sync::mpsc;
@@ -12,16 +13,23 @@ use crate::protocol;
 
 pub const GROUP: Ipv4Addr = Ipv4Addr::new(239, 255, 43, 17);
 pub const PORT: u16 = 47417;
+/// How long a host heard on the local network is also sent to directly.
+const PEER_FOR: Duration = Duration::from_mins(10);
 
 pub struct Lan {
     socket: UdpSocket,
+    /// Hosts of the household heard here lately: multicast may not reach them (a phone's hotspot sends it out on
+    /// mobile data), so frames go to them directly too.
+    peers: Mutex<HashMap<Ipv4Addr, Instant>>,
+    /// Configured, from Tailscale, or heard before: sent to directly as well.
+    known: Mutex<Vec<Ipv4Addr>>,
 }
 
 impl Lan {
     pub async fn bind() -> std::io::Result<Arc<Self>> {
         let socket = UdpSocket::bind(SocketAddrV4::new(Ipv4Addr::UNSPECIFIED, PORT)).await?;
         socket.set_multicast_loop_v4(false)?;
-        let lan = Arc::new(Self { socket });
+        let lan = Arc::new(Self { socket, peers: Mutex::new(HashMap::new()), known: Mutex::new(Vec::new()) });
         lan.join();
         Ok(lan)
     }
@@ -32,19 +40,39 @@ impl Lan {
         let _ = self.socket.join_multicast_v4(GROUP, Ipv4Addr::UNSPECIFIED);
     }
 
+    /// A frame of the household came from this address.
+    pub fn heard(&self, from: Ipv4Addr) {
+        self.peers.lock().unwrap_or_else(std::sync::PoisonError::into_inner).insert(from, Instant::now());
+    }
+
+    pub fn set_known(&self, known: Vec<Ipv4Addr>) {
+        *self.known.lock().unwrap_or_else(std::sync::PoisonError::into_inner) = known;
+    }
+
     pub async fn send(&self, frame: &[u8]) {
-        if let Err(e) = self.socket.send_to(frame, SocketAddrV4::new(GROUP, PORT)).await {
-            tracing::debug!("local network send: {e}");
+        let mut peers: Vec<Ipv4Addr> = {
+            let mut peers = self.peers.lock().unwrap_or_else(std::sync::PoisonError::into_inner);
+            peers.retain(|_, t| t.elapsed() < PEER_FOR);
+            peers.keys().copied().collect()
+        };
+        peers.extend(self.known.lock().unwrap_or_else(std::sync::PoisonError::into_inner).iter());
+        peers.sort_unstable();
+        peers.dedup();
+        for to in std::iter::once(GROUP).chain(peers) {
+            if let Err(e) = self.socket.send_to(frame, SocketAddrV4::new(to, PORT)).await {
+                tracing::debug!("local network send to {to}: {e}");
+            }
         }
     }
 
-    pub async fn receive(self: Arc<Self>, tx: mpsc::Sender<Vec<u8>>) {
+    pub async fn receive(self: Arc<Self>, tx: mpsc::Sender<(Vec<u8>, Ipv4Addr)>) {
         let mut buf = [0u8; 512];
         loop {
             match self.socket.recv_from(&mut buf).await {
-                Ok((n, _)) => {
-                    let _ = tx.send(buf.get(..n).unwrap_or_default().to_vec()).await;
+                Ok((n, SocketAddr::V4(from))) => {
+                    let _ = tx.send((buf.get(..n).unwrap_or_default().to_vec(), *from.ip())).await;
                 }
+                Ok(_) => {}
                 Err(e) => {
                     tracing::debug!("local network receive: {e}");
                     tokio::time::sleep(Duration::from_secs(1)).await;
@@ -52,6 +80,26 @@ impl Lan {
             }
         }
     }
+}
+
+/// The IPv4 addresses of the online hosts of the tailnet, and of this one; nothing without Tailscale.
+pub fn tailscale_peers() -> (Vec<Ipv4Addr>, Vec<Ipv4Addr>) {
+    let Ok(out) = std::process::Command::new("tailscale").args(["status", "--json"]).output() else {
+        return (vec![], vec![]);
+    };
+    let Ok(status) = serde_json::from_slice::<serde_json::Value>(&out.stdout) else { return (vec![], vec![]) };
+    let ips = |node: &serde_json::Value| -> Vec<Ipv4Addr> {
+        node.get("TailscaleIPs")
+            .and_then(serde_json::Value::as_array)
+            .map_or_else(Vec::new, |a| a.iter().filter_map(|ip| ip.as_str()?.parse().ok()).collect())
+    };
+    let peers = status.get("Peer").and_then(serde_json::Value::as_object).map_or_else(Vec::new, |p| {
+        p.values()
+            .filter(|n| n.get("Online").and_then(serde_json::Value::as_bool) == Some(true))
+            .flat_map(ips)
+            .collect()
+    });
+    (peers, status.get("Self").map_or_else(Vec::new, ips))
 }
 
 /// Sends and receives frames through an ntfy-compatible relay, on threads of its own (blocking HTTP).

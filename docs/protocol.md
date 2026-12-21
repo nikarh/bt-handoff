@@ -68,6 +68,10 @@ A frame is sent on every transport at once; whichever arrives first counts.
   frame (at most 27 bytes). Sent for 3 s. HELLO goes as its NAME parts instead, each its own advertisement, all at
   once. Receivers scan with a filter on company `0xFFFF` and first byte `0xB7`.
 - **Local network**: UDP to the IPv4 multicast group `239.255.43.17`, port `47417`, TTL 1; datagram = the frame.
+  Also by unicast to port `47417` of every address a frame of the household came from lately, of configured peers,
+  and (where the host can list them) of the online hosts of its Tailscale tailnet: multicast doesn't always reach
+  (a phone's hotspot may send it out on mobile data) and doesn't cross a VPN. A host that hears from an address this
+  way sends to it too, so one side knowing the other's address is enough.
 - **Relay** (optional): an [ntfy](https://ntfy.sh)-compatible server. Send: `POST {relay}/{topic}` with the frame as
   unpadded base64url in the body. Receive: `GET {relay}/{topic}/json` streams JSON lines; those with
   `"event":"message"` carry the frame in `"message"`.

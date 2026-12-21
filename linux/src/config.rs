@@ -22,6 +22,8 @@ pub enum Error {
     KeyChoice(PathBuf),
     #[error("{0}: the key is not 32 bytes of unpadded base64url")]
     BadKey(PathBuf),
+    #[error("{0:?}: a name has 1 to 32 bytes")]
+    BadName(String),
 }
 
 #[derive(Debug, Clone, Copy, Default, Deserialize, PartialEq, Eq)]
@@ -45,6 +47,9 @@ struct File {
     ble_scan: BleScan,
     #[serde(default)]
     ignore: Vec<String>,
+    #[serde(default)]
+    peers: Vec<String>,
+    tailscale: Option<bool>,
 }
 
 pub struct Config {
@@ -53,6 +58,10 @@ pub struct Config {
     pub relay: Option<String>,
     pub ble_scan: BleScan,
     pub ignore: Vec<String>,
+    /// Hosts to send to directly, by address or name, where multicast doesn't reach (another network, a VPN).
+    pub peers: Vec<String>,
+    /// Sends directly to the online hosts of the tailnet too, when Tailscale is installed.
+    pub tailscale: bool,
 }
 
 fn dir(var: &str, fallback: &str) -> PathBuf {
@@ -101,6 +110,8 @@ impl Config {
             keys,
             relay: f.relay.map(|r| r.trim_end_matches('/').to_owned()).filter(|r| !r.is_empty()),
             ble_scan: f.ble_scan,
+            peers: f.peers,
+            tailscale: f.tailscale.unwrap_or(true),
             ignore: f.ignore.iter().map(|m| m.to_ascii_uppercase()).collect(),
         })
     }
@@ -123,7 +134,11 @@ impl Config {
              # When to listen for BLE: auto (while a device is connected here), always, never.\n\
              # ble_scan = \"auto\"\n\
              # Paired devices to leave alone, by address:\n\
-             # ignore = []\n",
+             # ignore = []\n\
+             # Hosts to send to directly where multicast doesn't reach, by address or name:\n\
+             # peers = [\"100.101.0.2\", \"phone.example.ts.net\"]\n\
+             # Send to the online hosts of the tailnet too (when Tailscale is installed):\n\
+             # tailscale = true\n",
             name = hostname(),
         );
         if let Some(parent) = path.parent() {
@@ -132,6 +147,34 @@ impl Config {
         write_private(path, text.as_bytes())?;
         Ok(key)
     }
+}
+
+/// Renames this host in its configuration file, keeping the rest of the file as it is.
+pub fn set_name(path: &Path, name: &str) -> Result<(), Error> {
+    let name = name.trim();
+    if name.is_empty() || name.len() > crate::protocol::MAX_NAME {
+        return Err(Error::BadName(name.to_owned()));
+    }
+    let text = std::fs::read_to_string(path).map_err(|e| Error::Io(path.into(), e))?;
+    let line = format!("name = {}", toml::Value::String(name.to_owned()));
+    let mut lines: Vec<String> = text.lines().map(str::to_owned).collect();
+    let at = lines.iter().position(|l| {
+        let l = l.trim_start();
+        l.strip_prefix("name").is_some_and(|rest| rest.trim_start().starts_with('='))
+    });
+    match at {
+        Some(i) => {
+            if let Some(l) = lines.get_mut(i) {
+                *l = line;
+            }
+        }
+        // Before any table, where top-level keys go
+        None => lines.insert(lines.iter().position(|l| l.trim_start().starts_with('[')).unwrap_or(lines.len()), line),
+    }
+    let mut text = lines.join("\n");
+    text.push('\n');
+    toml::from_str::<toml::Table>(&text).map_err(|e| Error::Toml(path.into(), e))?;
+    write_private(path, text.as_bytes())
 }
 
 fn write_private(path: &Path, data: &[u8]) -> Result<(), Error> {
@@ -166,6 +209,9 @@ pub struct State {
     pub names: BTreeMap<String, String>,
     #[serde(default)]
     pub blocked: Vec<String>,
+    /// Addresses frames of the household came from on the network, and when (unix seconds).
+    #[serde(default)]
+    pub peers: BTreeMap<String, u64>,
 }
 
 pub fn hex(b: &[u8]) -> String {
@@ -220,6 +266,20 @@ impl State {
 #[cfg(test)]
 mod tests {
     use super::*;
+
+    #[test]
+    fn rename() {
+        let dir = std::env::temp_dir().join(format!("bt-handoff-rename-{}", std::process::id()));
+        let path = dir.join("config.toml");
+        Config::init(&path, None).unwrap();
+        set_name(&path, " Kitchen \"laptop\" ").unwrap();
+        let cfg = Config::load(&path).unwrap();
+        assert_eq!(cfg.name, "Kitchen \"laptop\"");
+        assert!(std::fs::read_to_string(&path).unwrap().contains("# An ntfy-compatible relay"));
+        assert!(set_name(&path, "").is_err());
+        assert!(set_name(&path, &"x".repeat(33)).is_err());
+        std::fs::remove_dir_all(&dir).unwrap();
+    }
 
     #[test]
     fn init_and_load() {

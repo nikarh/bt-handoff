@@ -53,6 +53,8 @@ pub enum Event {
     Connected { path: String, connected: bool },
     /// A BLE advertisement with our company id.
     Advert(Vec<u8>),
+    /// An adapter went away: the controller was reset or unplugged. It comes back under another path.
+    AdapterGone(String),
 }
 
 static ADVERTS: AtomicU64 = AtomicU64::new(0);
@@ -248,7 +250,14 @@ impl Bluez {
             .member("InterfacesAdded")
             .build()?;
         let mut changed = MessageStream::for_match_rule(changed, &self.conn, None).await?;
+        let removed = MatchRule::builder()
+            .msg_type(MessageType::Signal)
+            .sender(BLUEZ)
+            .interface(OBJECT_MANAGER)
+            .member("InterfacesRemoved")
+            .build()?;
         let mut added = MessageStream::for_match_rule(added, &self.conn, None).await?;
+        let mut removed = MessageStream::for_match_rule(removed, &self.conn, None).await?;
         loop {
             tokio::select! {
                 Some(Ok(msg)) = changed.next() => {
@@ -267,6 +276,14 @@ impl Bluez {
                     };
                     if let Some(props) = ifaces.get(DEVICE) {
                         Self::device_props(&tx, path.as_str().to_owned(), props).await;
+                    }
+                }
+                Some(Ok(msg)) = removed.next() => {
+                    let Ok((path, ifaces)) = msg.body().deserialize::<(OwnedObjectPath, Vec<String>)>() else {
+                        continue;
+                    };
+                    if ifaces.iter().any(|i| i == ADAPTER) {
+                        let _ = tx.send(Event::AdapterGone(path.as_str().to_owned())).await;
                     }
                 }
                 else => return Ok(()),

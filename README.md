@@ -41,6 +41,7 @@ See [docs/pairing.md](docs/pairing.md) for how a QR code carries the key.
 bt-handoff list               # each paired audio and input device: here, on <host>, or not connected
 bt-handoff take xm4           # move it here (address, name, or part of the name)
 bt-handoff menu               # the same, picked in rofi — bind it to a key
+bt-handoff name "Work laptop" # rename this host; the others learn it at once
 ```
 
 `~/.config/bt-handoff/config.toml`:
@@ -52,6 +53,11 @@ bt-handoff menu               # the same, picked in rofi — bind it to a key
 | `relay` | an ntfy-compatible server, e.g. `https://ntfy.sh`; empty = off |
 | `ble_scan` | `auto` (listen while a device is connected here, and briefly after `list`/`take`), `always`, `never` |
 | `ignore` | addresses of paired devices to leave alone |
+| `peers` | hosts to send to directly where multicast doesn't reach, by address or name |
+| `tailscale` | also send directly to the online hosts of the tailnet (default `true`; needs the `tailscale` command) |
+
+Hosts find each other over BLE, by multicast on the local network, and directly: to the `peers`, to the tailnet, and
+to every address a host was heard from on any network in the last 30 days.
 
 ## Android
 

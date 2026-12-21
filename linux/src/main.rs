@@ -21,6 +21,7 @@ Usage:
   bt-handoff daemon              run the agent (a systemd user service)
   bt-handoff init [--key KEY]    write the configuration: a new household key, or join one
   bt-handoff key                 print the household key, to give to another host
+  bt-handoff name [NAME]         print this host's name, or rename it (the other hosts learn it at once)
   bt-handoff pair [--json]       show the household key as a QR code, for a phone to scan
   bt-handoff join [--json]       show a join code; a phone of the household scans it and hands the key over
   bt-handoff watch               where the devices are, as JSON lines, again whenever it changes (for a UI)
@@ -55,6 +56,7 @@ fn main() -> ExitCode {
         "daemon" => rt.block_on(daemon()),
         "init" => init(args.opt_value_from_str::<_, String>("--key").ok().flatten().as_deref()),
         "key" => key(),
+        "name" => name(args.opt_free_from_str::<String>().ok().flatten().as_deref()),
         "pair" => pair(args.contains("--json")),
         "join" => rt.block_on(join(args.contains("--json"))),
         "watch" => rt.block_on(watch()),
@@ -146,16 +148,34 @@ async fn join_inner(json: bool) -> Result<(), String> {
     if !json {
         out(&format!("Joined: wrote {}", path.display()));
     }
+    if restart_service() && !json {
+        out("Restarted the bt-handoff service.");
+    }
+    Ok(())
+}
+
+/// Restarts the service when it is enabled, so that it reads the configuration again. Says whether it did.
+fn restart_service() -> bool {
     let enabled = std::process::Command::new("systemctl")
         .args(["--user", "--quiet", "is-enabled", "bt-handoff.service"])
         .status()
         .is_ok_and(|s| s.success());
-    if enabled {
-        let _ = std::process::Command::new("systemctl").args(["--user", "restart", "bt-handoff.service"]).status();
-        if !json {
-            out("Restarted the bt-handoff service.");
-        }
-    }
+    enabled
+        && std::process::Command::new("systemctl")
+            .args(["--user", "restart", "bt-handoff.service"])
+            .status()
+            .is_ok_and(|s| s.success())
+}
+
+fn name(new: Option<&str>) -> Result<(), String> {
+    let path = config::config_path();
+    let Some(new) = new else {
+        out(&config::Config::load(&path).map_err(|e| e.to_string())?.name);
+        return Ok(());
+    };
+    config::set_name(&path, new).map_err(|e| e.to_string())?;
+    // On start the service tells the other hosts its name
+    restart_service();
     Ok(())
 }
 
@@ -269,9 +289,10 @@ async fn daemon() -> Result<(), String> {
     let bluez = bluez::Bluez::new().await.map_err(|e| format!("D-Bus: {e}"))?;
     let adapter = bluez.adapter().await.map_err(|e| format!("BlueZ: {e}"))?.ok_or("no Bluetooth adapter")?;
     let (frames_tx, mut frames) = mpsc::channel::<Vec<u8>>(256);
+    let (lan_tx, mut lan_frames) = mpsc::channel(256);
     let lan = match net::Lan::bind().await {
         Ok(lan) => {
-            tokio::spawn(lan.clone().receive(frames_tx.clone()));
+            tokio::spawn(lan.clone().receive(lan_tx));
             Some(lan)
         }
         Err(e) => {
@@ -296,12 +317,24 @@ async fn daemon() -> Result<(), String> {
     let mut tick = tokio::time::interval(Duration::from_secs(5));
     let mut term = tokio::signal::unix::signal(tokio::signal::unix::SignalKind::terminate())
         .map_err(|e| format!("signals: {e}"))?;
+    let mut result = Ok(());
     loop {
         tokio::select! {
-            Some(frame) = frames.recv() => agent.on_frame(&frame).await,
+            Some(frame) = frames.recv() => {
+                agent.on_frame(&frame).await;
+            }
+            Some((frame, from)) = lan_frames.recv() => agent.on_lan_frame(&frame, from).await,
             Some(event) = events.recv() => match event {
-                bluez::Event::Advert(frame) => agent.on_frame(&frame).await,
+                bluez::Event::Advert(frame) => {
+                    agent.on_frame(&frame).await;
+                }
                 bluez::Event::Connected { path, connected } => agent.on_connected(&path, connected).await,
+                // The service starts again (Restart=on-failure) and finds the adapter under its new path
+                bluez::Event::AdapterGone(path) if path == agent.adapter() => {
+                    result = Err(format!("the Bluetooth adapter {path} went away"));
+                    break;
+                }
+                bluez::Event::AdapterGone(_) => {}
             },
             _ = tick.tick() => agent.tick().await,
             _ = tokio::signal::ctrl_c() => break,
@@ -310,5 +343,5 @@ async fn daemon() -> Result<(), String> {
     }
     agent.shutdown().await;
     let _ = std::fs::remove_file(config::socket_path());
-    Ok(())
+    result
 }
