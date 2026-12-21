@@ -1,0 +1,12 @@
+[Unit]
+Description=bt-handoff: move Bluetooth devices between your own hosts
+Documentation=https://github.com/nikarh/bt-handoff
+After=dbus.socket
+
+[Service]
+ExecStart=%h/.local/bin/bt-handoff daemon
+Restart=on-failure
+RestartSec=5
+
+[Install]
+WantedBy=default.target

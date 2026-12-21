@@ -1,0 +1,494 @@
+//! What a host does with frames and with its own devices: see "Behaviour" in `docs/protocol.md`.
+
+use std::collections::HashMap;
+use std::path::PathBuf;
+use std::sync::{Arc, Mutex, MutexGuard};
+use std::time::{Duration, Instant};
+
+use serde::Serialize;
+use tokio::sync::broadcast;
+
+use crate::bluez::{Bluez, Device};
+use crate::config::{BleScan, Config, State, hex};
+use crate::net::{Lan, Relay};
+use crate::protocol::{self, DeviceId, Frame, Kind, NO_DEVICE, SenderId};
+
+/// How long a device given away stays refused here, unless another host says it has it sooner.
+const REFUSE: Duration = Duration::from_secs(60);
+/// How long to wait for a known holder to let go before connecting anyway.
+const RELEASE_WAIT: Duration = Duration::from_secs(3);
+/// The same when no host is known to hold it: one that wasn't heard from may still answer.
+const RELEASE_WAIT_UNKNOWN: Duration = Duration::from_secs(1);
+/// Connecting is tried again while the holder may still be letting go.
+const CONNECT_TRIES: u32 = 4;
+const CONNECT_TRIES_UNKNOWN: u32 = 2;
+const CONNECT_GAP: Duration = Duration::from_secs(2);
+const ADVERT_SECS: u64 = 3;
+/// How long a host's word that it holds a device is believed without being repeated.
+const HELD_FRESH: Duration = Duration::from_hours(6);
+const HELLO_EVERY: Duration = Duration::from_secs(60);
+const WHERE_WAIT: Duration = Duration::from_millis(1500);
+
+pub struct Agent {
+    cfg: Config,
+    me: SenderId,
+    bluez: Bluez,
+    adapter: String,
+    lan: Option<Arc<Lan>>,
+    relay: Option<Relay>,
+    frames: broadcast::Sender<Frame>,
+    state_path: PathBuf,
+    inner: Mutex<Inner>,
+}
+
+struct Inner {
+    seq: u8,
+    state: State,
+    dedupe: protocol::Dedupe,
+    /// Which host said it holds a device, and when.
+    holders: HashMap<DeviceId, (SenderId, Instant)>,
+    /// Devices given away, by path: refused until then.
+    given_away: HashMap<String, Instant>,
+    hello_sent: HashMap<SenderId, Instant>,
+    scan_until: Option<Instant>,
+    scanning: bool,
+}
+
+#[derive(Debug, Serialize)]
+pub struct ListedDevice {
+    pub mac: String,
+    pub name: String,
+    pub icon: String,
+    pub here: bool,
+    /// The host that holds it, when another one does.
+    pub holder: Option<String>,
+}
+
+impl Agent {
+    pub fn new(
+        cfg: Config,
+        state: State,
+        state_path: PathBuf,
+        bluez: Bluez,
+        adapter: String,
+        lan: Option<Arc<Lan>>,
+        relay: Option<Relay>,
+    ) -> Arc<Self> {
+        let mut state = state;
+        let me = state.sender();
+        let (frames, _) = broadcast::channel(64);
+        Arc::new(Self {
+            cfg,
+            me,
+            bluez,
+            adapter,
+            lan,
+            relay,
+            frames,
+            state_path,
+            inner: Mutex::new(Inner {
+                seq: 0,
+                state,
+                dedupe: protocol::Dedupe::default(),
+                holders: HashMap::new(),
+                given_away: HashMap::new(),
+                hello_sent: HashMap::new(),
+                scan_until: None,
+                scanning: false,
+            }),
+        })
+    }
+
+    fn lock(&self) -> MutexGuard<'_, Inner> {
+        self.inner.lock().unwrap_or_else(std::sync::PoisonError::into_inner)
+    }
+
+    fn save(&self) {
+        let r = self.lock().state.save(&self.state_path);
+        if let Err(e) = r {
+            tracing::warn!("{e}");
+        }
+    }
+
+    async fn movable(&self) -> Vec<Device> {
+        match self.bluez.devices().await {
+            Ok(d) => d.into_iter().filter(|d| d.movable() && !self.cfg.ignore.contains(&d.mac)).collect(),
+            Err(e) => {
+                tracing::warn!("listing devices: {e}");
+                Vec::new()
+            }
+        }
+    }
+
+    fn name_of(&self, sender: SenderId) -> String {
+        let key = hex(&sender);
+        self.lock().state.names.get(&key).cloned().unwrap_or_else(|| format!("host {key}"))
+    }
+
+    async fn send(&self, kind: Kind, device: DeviceId) {
+        let payload = if kind == Kind::Hello {
+            let mut name = self.cfg.name.clone();
+            while name.len() > protocol::MAX_NAME {
+                name.pop();
+            }
+            name.into_bytes()
+        } else {
+            Vec::new()
+        };
+        let frame = {
+            let mut inner = self.lock();
+            inner.seq = inner.seq.wrapping_add(1);
+            Frame {
+                kind,
+                sender: self.me,
+                time: u32::try_from(protocol::now_secs()).unwrap_or(u32::MAX),
+                seq: inner.seq,
+                device,
+                payload,
+            }
+        };
+        tracing::debug!("send {kind:?} {}", hex(&device));
+        let bytes = self.cfg.keys.encode(&frame);
+        if let Some(lan) = &self.lan {
+            lan.send(&bytes).await;
+        }
+        if let Some(relay) = &self.relay {
+            relay.send(&bytes);
+        }
+        if kind != Kind::Hello {
+            let bluez = self.bluez.clone();
+            let adapter = self.adapter.clone();
+            tokio::spawn(async move {
+                if let Err(e) = bluez.advertise(&adapter, bytes, ADVERT_SECS).await {
+                    tracing::debug!("advertising: {e}");
+                }
+            });
+        }
+    }
+
+    /// Says hello to a host, at most once a minute.
+    async fn hello_to(&self, sender: SenderId) {
+        let due = {
+            let mut inner = self.lock();
+            let due = inner.hello_sent.get(&sender).is_none_or(|t| t.elapsed() >= HELLO_EVERY);
+            if due {
+                inner.hello_sent.insert(sender, Instant::now());
+            }
+            due
+        };
+        if due {
+            self.send(Kind::Hello, NO_DEVICE).await;
+        }
+    }
+
+    pub async fn startup(&self) {
+        // Devices this host blocked before it stopped are let go of.
+        let blocked = std::mem::take(&mut self.lock().state.blocked);
+        for path in &blocked {
+            let _ = self.bluez.set_blocked(path, false).await;
+        }
+        self.save();
+        self.send(Kind::Hello, NO_DEVICE).await;
+        for d in self.movable().await.into_iter().filter(|d| d.connected) {
+            self.send(Kind::Held, self.cfg.keys.device_id(&d.mac)).await;
+        }
+        self.update_scan().await;
+    }
+
+    pub async fn shutdown(&self) {
+        let given: Vec<String> = self.lock().given_away.drain().map(|(p, _)| p).collect();
+        for path in given {
+            let _ = self.bluez.set_blocked(&path, false).await;
+        }
+        self.lock().state.blocked.clear();
+        self.save();
+        if self.lock().scanning {
+            let _ = self.bluez.discovery(&self.adapter, false).await;
+        }
+    }
+
+    pub async fn tick(&self) {
+        let expired: Vec<String> = {
+            let mut inner = self.lock();
+            let now = Instant::now();
+            let expired: Vec<String> =
+                inner.given_away.iter().filter(|(_, until)| **until <= now).map(|(p, _)| p.clone()).collect();
+            for p in &expired {
+                inner.given_away.remove(p);
+            }
+            expired
+        };
+        for path in expired {
+            self.unrefuse(&path).await;
+        }
+        if let Some(lan) = &self.lan {
+            lan.join();
+        }
+        self.update_scan().await;
+    }
+
+    async fn unrefuse(&self, path: &str) {
+        if let Err(e) = self.bluez.set_blocked(path, false).await {
+            tracing::warn!("unblocking {path}: {e}");
+        }
+        self.lock().state.blocked.retain(|p| p != path);
+        self.save();
+    }
+
+    /// BLE scanning costs power and can disturb audio, so by default it runs only while it matters: a device is
+    /// connected here (someone may claim it), or this host just took or looked for one.
+    async fn update_scan(&self) {
+        let want = match self.cfg.ble_scan {
+            BleScan::Always => true,
+            BleScan::Never => false,
+            BleScan::Auto => {
+                let soon = self.lock().scan_until.is_some_and(|t| t > Instant::now());
+                soon || self.movable().await.iter().any(|d| d.connected)
+            }
+        };
+        if want == self.lock().scanning {
+            return;
+        }
+        match self.bluez.discovery(&self.adapter, want).await {
+            Ok(()) => {
+                tracing::debug!("BLE scan {}", if want { "on" } else { "off" });
+                self.lock().scanning = want;
+            }
+            Err(e) => tracing::warn!("BLE scan {}: {e}", if want { "on" } else { "off" }),
+        }
+    }
+
+    async fn scan_for(&self, d: Duration) {
+        self.lock().scan_until = Some(Instant::now() + d);
+        self.update_scan().await;
+    }
+
+    pub async fn on_frame(&self, bytes: &[u8]) {
+        let frame = match self.cfg.keys.decode(bytes) {
+            Ok(f) => f,
+            Err(e) => {
+                tracing::debug!("dropped a frame: {e}");
+                return;
+            }
+        };
+        if frame.sender == self.me || !self.lock().dedupe.fresh(&frame, protocol::now_secs()) {
+            return;
+        }
+        tracing::debug!("received {:?} {} from {}", frame.kind, hex(&frame.device), hex(&frame.sender));
+        let known = self.lock().state.names.contains_key(&hex(&frame.sender));
+        match frame.kind {
+            Kind::Hello => {
+                let name = String::from_utf8_lossy(&frame.payload).trim().to_owned();
+                let changed = {
+                    let mut inner = self.lock();
+                    let old = inner.state.names.insert(hex(&frame.sender), name.clone());
+                    old.as_deref() != Some(name.as_str())
+                };
+                if changed {
+                    tracing::info!("host {} is {name}", hex(&frame.sender));
+                    self.save();
+                    self.hello_to(frame.sender).await;
+                }
+            }
+            Kind::Held => self.on_held(&frame).await,
+            Kind::Released => {
+                let mut inner = self.lock();
+                if inner.holders.get(&frame.device).is_some_and(|(s, _)| *s == frame.sender) {
+                    inner.holders.remove(&frame.device);
+                }
+            }
+            Kind::Where => {
+                for d in self.movable().await.into_iter().filter(|d| d.connected) {
+                    let id = self.cfg.keys.device_id(&d.mac);
+                    if frame.device == NO_DEVICE || frame.device == id {
+                        self.send(Kind::Held, id).await;
+                    }
+                }
+            }
+            Kind::Claim => self.on_claim(&frame).await,
+        }
+        if !known && frame.kind != Kind::Hello {
+            self.hello_to(frame.sender).await;
+        }
+        let _ = self.frames.send(frame);
+    }
+
+    async fn on_held(&self, frame: &Frame) {
+        self.lock().holders.insert(frame.device, (frame.sender, Instant::now()));
+        // The device is with another host now: it won't come back by itself, so stop refusing it.
+        let devices = self.movable().await;
+        for d in devices.iter().filter(|d| self.cfg.keys.device_id(&d.mac) == frame.device) {
+            if self.lock().given_away.remove(&d.path).is_some() {
+                self.unrefuse(&d.path).await;
+            }
+        }
+    }
+
+    async fn on_claim(&self, frame: &Frame) {
+        self.lock().holders.insert(frame.device, (frame.sender, Instant::now()));
+        let devices = self.movable().await;
+        let Some(d) = devices.into_iter().find(|d| d.connected && self.cfg.keys.device_id(&d.mac) == frame.device)
+        else {
+            return;
+        };
+        let to = self.name_of(frame.sender);
+        tracing::info!("{} moves to {to}", d.name);
+        {
+            let mut inner = self.lock();
+            inner.given_away.insert(d.path.clone(), Instant::now() + REFUSE);
+            if !inner.state.blocked.contains(&d.path) {
+                inner.state.blocked.push(d.path.clone());
+            }
+        }
+        self.save();
+        if let Err(e) = self.bluez.disconnect(&d.path).await {
+            tracing::warn!("disconnecting {}: {e}", d.name);
+        }
+        // Blocking also refuses the device's own attempts to come back here.
+        if let Err(e) = self.bluez.set_blocked(&d.path, true).await {
+            tracing::warn!("blocking {}: {e}", d.name);
+        }
+        self.send(Kind::Released, frame.device).await;
+        notify(&d, &format!("Moved to {to}"));
+    }
+
+    pub async fn on_connected(&self, path: &str, connected: bool) {
+        let Some(d) = self.movable().await.into_iter().find(|d| d.path == path) else { return };
+        let id = self.cfg.keys.device_id(&d.mac);
+        if connected {
+            tracing::info!("{} connected here", d.name);
+            self.send(Kind::Held, id).await;
+        } else if !self.lock().given_away.contains_key(path) {
+            tracing::info!("{} disconnected", d.name);
+            self.send(Kind::Released, id).await;
+        }
+        self.update_scan().await;
+    }
+
+    pub async fn list(&self, ask: bool) -> Vec<ListedDevice> {
+        if ask {
+            self.scan_for(Duration::from_secs(10)).await;
+            self.send(Kind::Where, NO_DEVICE).await;
+            tokio::time::sleep(WHERE_WAIT).await;
+        }
+        let devices = self.movable().await;
+        devices
+            .into_iter()
+            .map(|d| {
+                let id = self.cfg.keys.device_id(&d.mac);
+                let holder = if d.connected {
+                    None
+                } else {
+                    let h = self.lock().holders.get(&id).filter(|(_, t)| t.elapsed() < HELD_FRESH).map(|(s, _)| *s);
+                    h.map(|s| self.name_of(s))
+                };
+                ListedDevice { mac: d.mac, name: d.name, icon: d.icon, here: d.connected, holder }
+            })
+            .collect()
+    }
+
+    /// Takes a device to this host: claims it, waits for its holder to let go, connects.
+    pub async fn take(&self, target: &str) -> Result<String, String> {
+        let devices = self.movable().await;
+        let d = resolve(&devices, target)?;
+        if d.connected {
+            return Ok(format!("{} is already here", d.name));
+        }
+        if self.lock().given_away.remove(&d.path).is_some() || d.blocked {
+            self.unrefuse(&d.path).await;
+        }
+        self.scan_for(Duration::from_secs(30)).await;
+        let id = self.cfg.keys.device_id(&d.mac);
+        let holder = self.lock().holders.get(&id).filter(|(_, t)| t.elapsed() < HELD_FRESH).map(|(s, _)| *s);
+        let mut frames = self.frames.subscribe();
+        self.send(Kind::Claim, id).await;
+        let wait = async {
+            while let Ok(f) = frames.recv().await {
+                if f.kind == Kind::Released && f.device == id && holder.is_none_or(|h| h == f.sender) {
+                    return;
+                }
+            }
+        };
+        let released = tokio::time::timeout(if holder.is_some() { RELEASE_WAIT } else { RELEASE_WAIT_UNKNOWN }, wait)
+            .await
+            .is_ok();
+        tracing::info!(
+            "taking {}: {}",
+            d.name,
+            if released {
+                "released"
+            } else if holder.is_some() {
+                "no answer from its holder"
+            } else {
+                "no holder"
+            }
+        );
+        let tries = if holder.is_some() || released { CONNECT_TRIES } else { CONNECT_TRIES_UNKNOWN };
+        let mut last = String::new();
+        for attempt in 1..=tries {
+            match self.bluez.connect(&d.path).await {
+                Ok(()) => return Ok(format!("{} is here", d.name)),
+                Err(e) => {
+                    last = e.to_string();
+                    tracing::info!("connecting {} (try {attempt}): {last}", d.name);
+                }
+            }
+            if attempt < tries {
+                tokio::time::sleep(CONNECT_GAP).await;
+            }
+        }
+        Err(format!("{} didn't connect: {last}", d.name))
+    }
+}
+
+fn resolve<'a>(devices: &'a [Device], target: &str) -> Result<&'a Device, String> {
+    let t = target.trim().to_lowercase();
+    if let Some(d) = devices.iter().find(|d| d.mac.eq_ignore_ascii_case(&t) || d.name.to_lowercase() == t) {
+        return Ok(d);
+    }
+    let matches: Vec<&Device> = devices.iter().filter(|d| d.name.to_lowercase().contains(&t)).collect();
+    match matches.as_slice() {
+        [d] => Ok(d),
+        [] => Err(format!("no paired audio or input device matches {target:?}")),
+        _ => Err(format!(
+            "{target:?} matches {}",
+            matches.iter().map(|d| d.name.as_str()).collect::<Vec<_>>().join(", ")
+        )),
+    }
+}
+
+fn notify(d: &Device, body: &str) {
+    let r = std::process::Command::new("notify-send")
+        .args(["-a", "bt-handoff", "-i", &d.icon, &d.name, body])
+        .stdin(std::process::Stdio::null())
+        .spawn();
+    if let Ok(mut child) = r {
+        std::thread::spawn(move || child.wait());
+    }
+}
+
+#[cfg(test)]
+mod tests {
+    use super::*;
+
+    fn dev(name: &str, mac: &str) -> Device {
+        Device {
+            path: String::new(),
+            mac: mac.into(),
+            name: name.into(),
+            icon: "audio-headset".into(),
+            connected: false,
+            blocked: false,
+        }
+    }
+
+    #[test]
+    fn resolves_by_mac_name_or_part() {
+        let devices = [dev("WH-1000XM4", "80:99:E7:1B:AF:A4"), dev("WF-1000XM3", "14:3F:A6:F9:61:1F")];
+        assert_eq!(resolve(&devices, "80:99:e7:1b:af:a4").unwrap().name, "WH-1000XM4");
+        assert_eq!(resolve(&devices, "wf-1000xm3").unwrap().name, "WF-1000XM3");
+        assert_eq!(resolve(&devices, "xm4").unwrap().name, "WH-1000XM4");
+        assert!(resolve(&devices, "1000").unwrap_err().contains("matches"));
+        assert!(resolve(&devices, "jbl").is_err());
+    }
+}

@@ -2,6 +2,7 @@
 [tools]
 java = "temurin-21.0.12+8.0.LTS"
 gradle = "9.8.1"
+cargo-deny = "0.22.3"
 "http:android-cmdline-tools" = { version = "16111833", url = "https://dl.google.com/android/repository/commandlinetools-linux-{{version}}_latest.zip", bin_path = "cmdline-tools/bin" }
 
 [env]
@@ -22,3 +23,29 @@ run = 'yes | sdkmanager --sdk_root="$ANDROID_HOME" "emulator" "system-images;and
 [tasks."probe:android"]
 description = "Build the Android feasibility probe (probe/android/out: probe.jar for app_process, probe.apk)"
 run = "probe/android/build.sh"
+
+[tasks."linux:check"]
+description = "The Linux daemon's checks: rustfmt, clippy, tests, cargo-deny"
+dir = "linux"
+run = [
+  "cargo fmt --check",
+  "cargo clippy --locked --all-targets",
+  "cargo test --locked",
+  "cargo deny --all-features check",
+]
+
+[tasks."linux:build"]
+description = "The Linux daemon, release build (linux/target/release/bt-handoff)"
+dir = "linux"
+run = "cargo build --locked --release"
+
+[tasks."linux:install"]
+description = "Install the daemon into ~/.local/bin and enable its systemd user service"
+depends = ["linux:build"]
+run = """
+install -Dm755 linux/target/release/bt-handoff ~/.local/bin/bt-handoff
+install -Dm644 linux/systemd/bt-handoff.service ~/.config/systemd/user/bt-handoff.service
+systemctl --user daemon-reload
+systemctl --user enable --now bt-handoff.service
+systemctl --user restart bt-handoff.service
+"""
