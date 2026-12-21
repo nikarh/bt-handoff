@@ -1,0 +1,363 @@
+name: Publish
+
+# Builds, signs and uploads the release files when a release is published, and for the `latest` pre-release when the
+# Latest workflow calls it: archives of the Linux daemon, linked against glibc (2.28 or later) and static (musl), for
+# x86_64 and aarch64, each with its SBOM (<archive>.spdx.json), and the Android app (bt-handoff.apk) signed with the
+# release key. Every archive and the APK get a signed provenance attestation, every archive an SBOM attestation, and
+# all of them are listed in SHA256SUMS, signed with the release GPG key (SHA256SUMS.asc).
+#
+# Each job holds one thing at most, so that the tools a build runs (cargo and its build scripts, zig, syft, Gradle and
+# its plugins) never meet a credential, and the credentials never meet each other:
+#
+# - gate: the tag's commit must be on main, so that only what went through main's checks is ever signed. The builds
+#   check out the tag and stop if it has moved since.
+# - linux, android: build, with a read-only token and no secrets. The APK is built unsigned.
+# - sign-apk: the Android keystore and no token at all, running only the runner's own apksigner on the unsigned APK.
+# - attest-linux, attest-apk: GitHub's OIDC token for the attestations, running only actions/attest.
+# - sign: the GPG key and no token at all, running only coreutils and gpg (scripts/sign-release.sh).
+# - upload: contents: write, running only gh.
+# - check: no credentials; downloads the release files as anyone would and verifies them.
+
+on:
+  release:
+    types: [published]
+  workflow_call:
+    inputs:
+      tag:
+        type: string
+        required: true
+      version-suffix:
+        description: Appended to the version from linux/Cargo.toml, e.g. -dev.205+abc1234 (commits up to it, and the commit)
+        type: string
+        default: ""
+  workflow_dispatch:
+    inputs:
+      tag:
+        description: Release tag to (re)publish, e.g. v0.2.0
+        required: true
+
+permissions:
+  contents: read
+
+env:
+  TAG: ${{ inputs.tag || github.event.release.tag_name }}
+  CARGO_TERM_COLOR: always
+  # As in CI, whose jobs share build caches with these: the variables are part of the caches' keys.
+  CARGO_INCREMENTAL: 0
+
+jobs:
+  gate:
+    name: Check the tag
+    # Only releases are built when published: the Latest workflow creates the `latest` pre-release once and publishes
+    # it itself.
+    if: >-
+      github.repository_owner == 'nikarh'
+      && (github.event_name != 'release' || startsWith(github.event.release.tag_name, 'v'))
+    runs-on: ubuntu-24.04
+    timeout-minutes: 5
+    outputs:
+      commit: ${{ steps.commit.outputs.commit }}
+    steps:
+      - uses: actions/checkout@3d3c42e5aac5ba805825da76410c181273ba90b1 # v7.0.1
+        with:
+          fetch-depth: 0
+          persist-credentials: false
+      - name: The tag's commit is on main
+        id: commit
+        run: |
+          set -euo pipefail
+          git fetch --force origin "refs/tags/$TAG:refs/tags/$TAG" main
+          commit=$(git rev-parse "refs/tags/$TAG^{commit}")
+          if ! git merge-base --is-ancestor "$commit" origin/main; then
+            echo "::error::$TAG ($commit) is not on main: only commits of main are published"
+            exit 1
+          fi
+          echo "commit=$commit" >> "$GITHUB_OUTPUT"
+          echo "Publishing $TAG at $commit"
+
+  # One job per platform and C library: each builds one target, in parallel, from a cache of its dependencies.
+  linux:
+    name: Linux (${{ matrix.arch }}, ${{ matrix.libc == 'gnu' && 'glibc' || 'musl' }})
+    needs: gate
+    strategy:
+      matrix:
+        arch: [x86_64, aarch64]
+        libc: [gnu, musl]
+    runs-on: ubuntu-24.04
+    timeout-minutes: 30
+    env:
+      TARGET: ${{ matrix.arch }}-unknown-linux-${{ matrix.libc }}
+    steps:
+      - uses: actions/checkout@3d3c42e5aac5ba805825da76410c181273ba90b1 # v7.0.1
+        with:
+          ref: ${{ env.TAG }}
+          persist-credentials: false
+      - name: The tag is still at the commit the gate checked
+        env:
+          COMMIT: ${{ needs.gate.outputs.commit }}
+        run: test "$(git rev-parse HEAD)" = "$COMMIT"
+      - uses: ./.github/actions/rust
+        with:
+          build: ${{ env.TARGET }}
+      - uses: jdx/mise-action@138657d3802327733c2c415677eb495ff96a46ca # v5.6.0
+        with:
+          install_args: zig github:rust-cross/cargo-zigbuild github:rust-secure-code/cargo-auditable syft
+          cache_save: ${{ github.ref == 'refs/heads/main' }}
+      - name: Check the tag matches the version
+        if: startsWith(env.TAG, 'v')
+        run: test "$TAG" = "v$(cargo pkgid --manifest-path linux/Cargo.toml | sed 's/.*[#@]//')"
+      # glibc: linked against glibc 2.28 or later (RHEL/Alma/Rocky 8, Debian 10, Ubuntu 18.10). musl: static. cargo
+      # auditable embeds the list of crates in each binary, for `cargo audit bin` and SBOM scanners.
+      - run: cargo auditable zigbuild --locked --release --target "$TARGET${{ matrix.libc == 'gnu' && '.2.28' || '' }}"
+        working-directory: linux
+        env:
+          BT_HANDOFF_VERSION_SUFFIX: ${{ inputs.version-suffix }}
+      # No glibc newer than 2.28 and no library but glibc's; musl: static. Both: the list of crates.
+      - name: Check the binary
+        run: scripts/check-binaries.sh ${{ matrix.libc }} "linux/target/$TARGET/release/bt-handoff"
+      - name: Archive
+        run: scripts/archive.sh ${{ matrix.arch }} ${{ matrix.libc }} "linux/target/$TARGET/release/bt-handoff" out
+      - uses: actions/upload-artifact@cf430e030ddbb5b0abf93d22962f4752f3646cd9 # v7.0.2
+        with:
+          name: dist-linux-${{ matrix.arch }}-${{ matrix.libc }}
+          path: out/*
+          if-no-files-found: error
+
+  # Signed with GitHub's Sigstore identity of this workflow: `gh attestation verify` checks a file was built here.
+  attest-linux:
+    name: Attest Linux (${{ matrix.arch }}, ${{ matrix.libc == 'gnu' && 'glibc' || 'musl' }})
+    needs: linux
+    strategy:
+      matrix:
+        arch: [x86_64, aarch64]
+        libc: [gnu, musl]
+    runs-on: ubuntu-24.04
+    timeout-minutes: 10
+    permissions:
+      contents: read
+      id-token: write
+      attestations: write
+    steps:
+      - uses: actions/download-artifact@9000827ccba6bdab643e8b6fd33ac0654aef8333 # v8.0.2
+        with:
+          name: dist-linux-${{ matrix.arch }}-${{ matrix.libc }}
+          path: out
+      - name: Attest the provenance of the archive
+        uses: actions/attest@1e69f48acb82d1966a394da916b4c1698aa569d6 # v4.2.2
+        with:
+          subject-path: out/bt-handoff-${{ matrix.arch }}-linux-${{ matrix.libc }}.tar.gz
+      - name: Attest the SBOM of bt-handoff-${{ matrix.arch }}-linux-${{ matrix.libc }}.tar.gz
+        uses: actions/attest@1e69f48acb82d1966a394da916b4c1698aa569d6 # v4.2.2
+        with:
+          subject-path: out/bt-handoff-${{ matrix.arch }}-linux-${{ matrix.libc }}.tar.gz
+          sbom-path: out/bt-handoff-${{ matrix.arch }}-linux-${{ matrix.libc }}.tar.gz.spdx.json
+
+  # The APK, unsigned: sign-apk signs it with the release key.
+  android:
+    name: Android
+    needs: gate
+    runs-on: ubuntu-24.04
+    timeout-minutes: 30
+    steps:
+      - uses: actions/checkout@3d3c42e5aac5ba805825da76410c181273ba90b1 # v7.0.1
+        with:
+          ref: ${{ env.TAG }}
+          # The version code is the number of commits up to the build.
+          fetch-depth: 0
+          persist-credentials: false
+      - name: The tag is still at the commit the gate checked
+        env:
+          COMMIT: ${{ needs.gate.outputs.commit }}
+        run: test "$(git rev-parse HEAD)" = "$COMMIT"
+      - name: Check the tag matches the version
+        if: startsWith(env.TAG, 'v')
+        run: test "$TAG" = "v$(sed -n '/^\[package\]/,/^\[/s/^version *= *"\(.*\)"/\1/p' linux/Cargo.toml)"
+      - uses: ./.github/actions/android
+      - name: Build the APK
+        env:
+          BT_HANDOFF_VERSION_SUFFIX: ${{ inputs.version-suffix }}
+        run: BT_HANDOFF_VERSION_CODE=$(git rev-list --count HEAD) scripts/build-apk.sh out/bt-handoff-unsigned.apk
+      - uses: actions/upload-artifact@cf430e030ddbb5b0abf93d22962f4752f3646cd9 # v7.0.2
+        with:
+          name: apk-unsigned
+          path: out/bt-handoff-unsigned.apk
+          if-no-files-found: error
+          retention-days: 1
+
+  # The only place the Android keystore is used. Runs nothing but the runner's own Android SDK (apksigner, zipalign)
+  # and coreutils, on the APK the android job built, and checks the signature is the documented certificate's.
+  sign-apk:
+    name: Sign the APK
+    needs: [gate, android]
+    runs-on: ubuntu-24.04
+    timeout-minutes: 10
+    environment: release
+    permissions: {}
+    steps:
+      - uses: actions/download-artifact@9000827ccba6bdab643e8b6fd33ac0654aef8333 # v8.0.2
+        with:
+          name: apk-unsigned
+          path: unsigned
+      # The certificate the APK must be signed with, from the commit being published, fetched without a token (the
+      # repository is public).
+      - name: Get the expected certificate
+        env:
+          COMMIT: ${{ needs.gate.outputs.commit }}
+        run: >-
+          curl -fsSL -o "$RUNNER_TEMP/apk-signing-cert.sha256"
+          "https://raw.githubusercontent.com/$GITHUB_REPOSITORY/$COMMIT/docs/apk-signing-cert.sha256"
+      - name: Sign
+        env:
+          ANDROID_KEYSTORE: ${{ secrets.ANDROID_KEYSTORE }}
+          ANDROID_KEYSTORE_PASSWORD: ${{ secrets.ANDROID_KEYSTORE_PASSWORD }}
+        run: |
+          set -euo pipefail
+          tools=$(find "$ANDROID_HOME/build-tools" -mindepth 1 -maxdepth 1 -type d | sort -V | tail -1)
+          "$tools/zipalign" -c -P 16 4 unsigned/bt-handoff-unsigned.apk
+          keystore="$RUNNER_TEMP/release.p12"
+          trap 'rm -f "$keystore"' EXIT
+          (umask 077 && base64 -d <<<"$ANDROID_KEYSTORE" > "$keystore")
+          mkdir -p signed
+          # v2 and v3 (minSdk 31 reads v3; v1, the JAR signature, is for Android 6 and older).
+          "$tools/apksigner" sign --ks "$keystore" --ks-type PKCS12 --ks-key-alias bt-handoff \
+            --ks-pass env:ANDROID_KEYSTORE_PASSWORD --v1-signing-enabled false --v2-signing-enabled true \
+            --v3-signing-enabled true --v4-signing-enabled false --out signed/bt-handoff.apk unsigned/bt-handoff-unsigned.apk
+      - name: Check the signature
+        run: |
+          set -euo pipefail
+          tools=$(find "$ANDROID_HOME/build-tools" -mindepth 1 -maxdepth 1 -type d | sort -V | tail -1)
+          certs=$("$tools/apksigner" verify --verbose --print-certs signed/bt-handoff.apk)
+          echo "$certs"
+          expected=$(tr -d '[:space:]' < "$RUNNER_TEMP/apk-signing-cert.sha256")
+          [[ $expected =~ ^[0-9a-f]{64}$ ]]
+          mapfile -t digests < <(sed -n 's/.*certificate SHA-256 digest: //p' <<<"$certs" | sort -u)
+          if [[ ${#digests[@]} -ne 1 || ${digests[0]} != "$expected" ]]; then
+            echo "::error::signed with ${digests[*]}, not the documented certificate $expected"
+            exit 1
+          fi
+      - uses: actions/upload-artifact@cf430e030ddbb5b0abf93d22962f4752f3646cd9 # v7.0.2
+        with:
+          name: dist-apk
+          path: signed/bt-handoff.apk
+          if-no-files-found: error
+
+  attest-apk:
+    name: Attest the APK
+    needs: sign-apk
+    runs-on: ubuntu-24.04
+    timeout-minutes: 10
+    permissions:
+      contents: read
+      id-token: write
+      attestations: write
+    steps:
+      - uses: actions/download-artifact@9000827ccba6bdab643e8b6fd33ac0654aef8333 # v8.0.2
+        with:
+          name: dist-apk
+          path: out
+      - name: Attest the provenance of the APK
+        uses: actions/attest@1e69f48acb82d1966a394da916b4c1698aa569d6 # v4.2.2
+        with:
+          subject-path: out/bt-handoff.apk
+
+  # The checksums of the release files and their signature.
+  sign:
+    name: Sign
+    needs: [gate, linux, sign-apk]
+    runs-on: ubuntu-24.04
+    timeout-minutes: 10
+    environment: release
+    permissions: {}
+    steps:
+      - uses: actions/download-artifact@9000827ccba6bdab643e8b6fd33ac0654aef8333 # v8.0.2
+        with:
+          pattern: dist-*
+          merge-multiple: true
+          path: release
+      # The script from the commit being published, fetched without a token (the repository is public).
+      - name: Get the signing script
+        env:
+          COMMIT: ${{ needs.gate.outputs.commit }}
+        run: >-
+          curl -fsSL -o "$RUNNER_TEMP/sign-release.sh"
+          "https://raw.githubusercontent.com/$GITHUB_REPOSITORY/$COMMIT/scripts/sign-release.sh"
+      - name: Sign
+        env:
+          GPG_PRIVATE_KEY: ${{ secrets.GPG_PRIVATE_KEY }}
+          GPG_PASSPHRASE: ${{ secrets.GPG_PASSPHRASE }}
+        run: |
+          set -euo pipefail
+          gpg --batch --import <<<"$GPG_PRIVATE_KEY"
+          bash "$RUNNER_TEMP/sign-release.sh" release signatures
+      - uses: actions/upload-artifact@cf430e030ddbb5b0abf93d22962f4752f3646cd9 # v7.0.2
+        with:
+          name: signatures
+          path: signatures
+          if-no-files-found: error
+          retention-days: 1
+
+  upload:
+    name: Upload
+    needs: [gate, sign, attest-linux, attest-apk] # nothing goes out unattested
+    runs-on: ubuntu-24.04
+    timeout-minutes: 20
+    permissions:
+      contents: write
+    concurrency:
+      group: publish-upload-${{ (inputs.tag || github.event.release.tag_name) == 'latest' && 'latest' || 'releases' }}
+      cancel-in-progress: false
+    env:
+      GH_TOKEN: ${{ github.token }}
+      GH_REPO: ${{ github.repository }}
+    steps:
+      - uses: actions/download-artifact@9000827ccba6bdab643e8b6fd33ac0654aef8333 # v8.0.2
+        with:
+          pattern: dist-*
+          merge-multiple: true
+          path: release
+      - uses: actions/download-artifact@9000827ccba6bdab643e8b6fd33ac0654aef8333 # v8.0.2
+        with:
+          name: signatures
+          path: signatures
+      - name: Upload to the release
+        run: |
+          set -euo pipefail
+          cp signatures/SHA256SUMS signatures/SHA256SUMS.asc release/
+          # Only what was signed goes out.
+          (cd release && sha256sum --check --strict ../signatures/SHA256SUMS)
+          files=(release/*)
+          test "$((${#files[@]} - 2))" = "$(wc -l < signatures/SHA256SUMS)"
+          gh release upload "$TAG" release/* --clobber
+          # Files a newer build no longer has (on `latest`, which is uploaded to again and again).
+          gh release view "$TAG" --json assets --jq '.assets[].name' | while IFS= read -r name; do
+            [[ -e release/$name ]] || gh release delete-asset "$TAG" "$name" --yes
+          done
+
+  # As a user would (see "Verify downloads" in the README): download, check the signature against the published key,
+  # the checksums, and the APK's certificate.
+  check:
+    name: The release files verify
+    needs: [gate, upload]
+    runs-on: ubuntu-24.04
+    timeout-minutes: 10
+    env:
+      DOWNLOAD: ${{ github.server_url }}/${{ github.repository }}/releases/download/${{ inputs.tag || github.event.release.tag_name }}
+      RAW: https://raw.githubusercontent.com/${{ github.repository }}/${{ needs.gate.outputs.commit }}
+    steps:
+      - run: |
+          set -euo pipefail
+          mkdir files && cd files
+          for name in SHA256SUMS SHA256SUMS.asc bt-handoff.apk bt-handoff-x86_64-linux-gnu.tar.gz \
+            bt-handoff-x86_64-linux-musl.tar.gz bt-handoff-aarch64-linux-gnu.tar.gz bt-handoff-aarch64-linux-musl.tar.gz; do
+            curl -fsSLO "$DOWNLOAD/$name"
+          done
+          export GNUPGHOME="$RUNNER_TEMP/gnupg"
+          mkdir -m 700 "$GNUPGHOME"
+          curl -fsSL "$RAW/docs/signing-key.asc" | gpg --batch --import
+          gpg --batch --verify SHA256SUMS.asc SHA256SUMS
+          sha256sum --check --ignore-missing SHA256SUMS
+          tar -xzf bt-handoff-x86_64-linux-musl.tar.gz bt-handoff
+          ./bt-handoff --version
+          tools=$(find "$ANDROID_HOME/build-tools" -mindepth 1 -maxdepth 1 -type d | sort -V | tail -1)
+          expected=$(curl -fsSL "$RAW/docs/apk-signing-cert.sha256" | tr -d '[:space:]')
+          grep -qF "certificate SHA-256 digest: $expected" < <("$tools/apksigner" verify --print-certs bt-handoff.apk)

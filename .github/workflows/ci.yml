@@ -1,0 +1,112 @@
+name: CI
+
+# The required checks of every pull request and of main: formatting, lints and tests of the daemon and the app
+# (mise run ci), the dependency audit, and the release builds as Publish makes them (one of each kind).
+
+on:
+  push:
+    branches: [main]
+  pull_request:
+  workflow_dispatch:
+
+concurrency:
+  group: ci-${{ github.ref }}
+  cancel-in-progress: ${{ github.ref != 'refs/heads/main' }}
+
+permissions:
+  contents: read
+
+env:
+  CARGO_TERM_COLOR: always
+  CARGO_INCREMENTAL: 0
+
+jobs:
+  check:
+    name: fmt, lint, tests
+    runs-on: ubuntu-24.04
+    timeout-minutes: 40
+    steps:
+      - uses: actions/checkout@3d3c42e5aac5ba805825da76410c181273ba90b1 # v7.0.1
+        with:
+          persist-credentials: false
+      - uses: ./.github/actions/rust
+        with:
+          build: check
+      - id: android
+        uses: ./.github/actions/android
+      # rustfmt, clippy and the tests of the daemon; ktlint, the JVM tests, Android Lint and a debug build of the app;
+      # the Gradle wrapper and the action pins (mise.toml).
+      - run: mise run ci
+      - if: steps.android.outputs.gradle-hit != 'true' && github.ref == 'refs/heads/main'
+        uses: actions/cache/save@55cc8345863c7cc4c66a329aec7e433d2d1c52a9 # v6.1.0
+        with:
+          path: |
+            ~/.gradle/caches/modules-2
+            ~/.gradle/wrapper/dists
+          key: ${{ steps.android.outputs.gradle-key }}
+
+  deny:
+    name: dependency audit
+    runs-on: ubuntu-24.04
+    timeout-minutes: 15
+    steps:
+      - uses: actions/checkout@3d3c42e5aac5ba805825da76410c181273ba90b1 # v7.0.1
+        with:
+          persist-credentials: false
+      # cargo-deny's release binary, at the version mise.toml pins (the same as `mise run deny`), checksum verified.
+      - uses: jdx/mise-action@138657d3802327733c2c415677eb495ff96a46ca # v5.6.0
+        with:
+          install_args: cargo-deny
+          cache_save: ${{ github.ref == 'refs/heads/main' }}
+      # Licenses, advisories, banned crates and sources, of every feature's dependencies.
+      - run: cargo deny --all-features check
+        working-directory: linux
+
+  packages:
+    name: packages
+    runs-on: ubuntu-24.04
+    timeout-minutes: 40
+    steps:
+      - uses: actions/checkout@3d3c42e5aac5ba805825da76410c181273ba90b1 # v7.0.1
+        with:
+          # The version is numbered by the commits up to it, as for a build of main.
+          fetch-depth: 0
+          persist-credentials: false
+      - name: Version suffix and code
+        id: version
+        run: |
+          echo "suffix=-dev.$(git rev-list --count HEAD)+${GITHUB_SHA:0:7}" >> "$GITHUB_OUTPUT"
+          echo "code=$(git rev-list --count HEAD)" >> "$GITHUB_OUTPUT"
+      # The same build as the release's x86_64 glibc archive (publish.yml), sharing its cache.
+      - uses: ./.github/actions/rust
+        with:
+          build: x86_64-unknown-linux-gnu
+      - uses: jdx/mise-action@138657d3802327733c2c415677eb495ff96a46ca # v5.6.0
+        with:
+          install_args: zig github:rust-cross/cargo-zigbuild github:rust-secure-code/cargo-auditable syft
+          cache_save: ${{ github.ref == 'refs/heads/main' }}
+      - run: cargo auditable zigbuild --locked --release --target x86_64-unknown-linux-gnu.2.28
+        working-directory: linux
+        env:
+          BT_HANDOFF_VERSION_SUFFIX: ${{ steps.version.outputs.suffix }}
+      - name: Check the binary
+        run: scripts/check-binaries.sh gnu linux/target/x86_64-unknown-linux-gnu/release/bt-handoff
+      - name: The archive is flat and has what the README installs from it
+        env:
+          SUFFIX: ${{ steps.version.outputs.suffix }}
+        run: |
+          set -euo pipefail
+          scripts/archive.sh x86_64 gnu linux/target/x86_64-unknown-linux-gnu/release/bt-handoff out
+          expected=$(printf '%s\n' bt-handoff bt-handoff.service README.md CHANGELOG.md LICENSE-MIT LICENSE-APACHE | sort)
+          test "$(tar -tzf out/bt-handoff-x86_64-linux-gnu.tar.gz | sort)" = "$expected"
+          mkdir unpacked && tar -xzf out/bt-handoff-x86_64-linux-gnu.tar.gz -C unpacked
+          test "$(stat -c %a unpacked/bt-handoff)" = 755
+          test "$(unpacked/bt-handoff --version)" = "bt-handoff $(cargo pkgid --manifest-path linux/Cargo.toml | sed 's/.*[#@]//')$SUFFIX"
+      - id: android
+        uses: ./.github/actions/android
+      # As Publish builds it: unsigned (Publish signs it in a job of its own), aligned, with the build's version.
+      - name: The APK
+        env:
+          BT_HANDOFF_VERSION_SUFFIX: ${{ steps.version.outputs.suffix }}
+          BT_HANDOFF_VERSION_CODE: ${{ steps.version.outputs.code }}
+        run: scripts/build-apk.sh out/bt-handoff-unsigned.apk

@@ -1,0 +1,50 @@
+name: Android
+description: >-
+  Java and the Android SDK packages that mise.toml pins (task android:sdk: sdkmanager checks each package against
+  Google's repository), in .android-sdk as on a developer's machine, and Gradle's caches. The runner's own SDK is not
+  used for building: which packages it has changes with the runner image. Caches are restored everywhere, saved only
+  from main; Gradle's by the job, after its build (with what the build downloaded), with the outputs below.
+outputs:
+  gradle-key:
+    description: The key to save Gradle's caches under
+    value: ${{ steps.gradle.outputs.key }}
+  gradle-hit:
+    description: Whether they were restored under that key exactly
+    value: ${{ steps.restore-gradle.outputs.cache-hit }}
+runs:
+  using: composite
+  steps:
+    - uses: jdx/mise-action@138657d3802327733c2c415677eb495ff96a46ca # v5.6.0
+      with:
+        install_args: java http:android-cmdline-tools
+        cache_save: ${{ github.ref == 'refs/heads/main' }}
+    - id: sdk
+      shell: bash
+      run: |
+        set -euo pipefail
+        packages=$(sed -n '/^\[tasks."android:sdk"\]/,/^\[/p' mise.toml | sha256sum | cut -c1-16)
+        echo "key=android-sdk-${packages}" >>"$GITHUB_OUTPUT"
+    - id: restore-sdk
+      uses: actions/cache/restore@55cc8345863c7cc4c66a329aec7e433d2d1c52a9 # v6.1.0
+      with:
+        path: .android-sdk
+        key: ${{ steps.sdk.outputs.key }}
+    - if: steps.restore-sdk.outputs.cache-hit != 'true'
+      shell: bash
+      run: mise run android:sdk
+    - if: steps.restore-sdk.outputs.cache-hit != 'true' && github.ref == 'refs/heads/main'
+      uses: actions/cache/save@55cc8345863c7cc4c66a329aec7e433d2d1c52a9 # v6.1.0
+      with:
+        path: .android-sdk
+        key: ${{ steps.sdk.outputs.key }}
+    - id: gradle
+      shell: bash
+      run: echo "key=gradle-${{ hashFiles('android/gradle/wrapper/gradle-wrapper.properties', 'android/gradle/libs.versions.toml', 'android/**/*.gradle.kts') }}" >>"$GITHUB_OUTPUT"
+    - id: restore-gradle
+      uses: actions/cache/restore@55cc8345863c7cc4c66a329aec7e433d2d1c52a9 # v6.1.0
+      with:
+        path: |
+          ~/.gradle/caches/modules-2
+          ~/.gradle/wrapper/dists
+        key: ${{ steps.gradle.outputs.key }}
+        restore-keys: gradle-

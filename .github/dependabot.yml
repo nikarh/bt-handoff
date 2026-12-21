@@ -1,0 +1,39 @@
+version: 2
+# Every update waits a week after its release before it's proposed (cooldown): a compromised release of an action, a
+# crate or a Gradle dependency is usually found and pulled within days.
+updates:
+  - package-ecosystem: "github-actions"
+    # The workflows, and the actions of this repository they use.
+    directories: ["/", "/.github/actions/*"]
+    rebase-strategy: "auto"
+    schedule:
+      interval: "weekly"
+    groups:
+      github-actions:
+        patterns: ["*"]
+    cooldown:
+      default-days: 7
+  - package-ecosystem: "cargo"
+    directory: "/linux"
+    rebase-strategy: "auto"
+    schedule:
+      interval: "weekly"
+    cooldown:
+      default-days: 7
+    allow:
+      # Also bump transitive dependencies in Cargo.lock.
+      - dependency-type: "all"
+    groups:
+      cargo-minor-patch:
+        update-types: ["minor", "patch"]
+  - package-ecosystem: "gradle"
+    # The app's dependencies and plugins (gradle/libs.versions.toml) and the Gradle wrapper.
+    directory: "/android"
+    rebase-strategy: "auto"
+    schedule:
+      interval: "weekly"
+    cooldown:
+      default-days: 7
+    groups:
+      gradle-minor-patch:
+        update-types: ["minor", "patch"]
