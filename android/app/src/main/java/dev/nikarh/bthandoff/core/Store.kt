@@ -4,6 +4,8 @@ import android.content.Context
 import android.os.Build
 import androidx.core.content.edit
 import dev.nikarh.bthandoff.proto.Household
+import java.net.Inet4Address
+import java.net.InetAddress
 import java.security.SecureRandom
 
 /** Settings and what this host remembers: its sender id, the household key, the names of other hosts. */
@@ -13,6 +15,7 @@ class Store(
     private val prefs = ctx.getSharedPreferences("settings", Context.MODE_PRIVATE)
     private val namePrefs = ctx.getSharedPreferences("names", Context.MODE_PRIVATE)
     private val usagePrefs = ctx.getSharedPreferences("usage", Context.MODE_PRIVATE)
+    private val peerPrefs = ctx.getSharedPreferences("peers", Context.MODE_PRIVATE)
 
     /** 4 random bytes chosen on first use and kept. */
     val sender: Int
@@ -59,7 +62,23 @@ class Store(
         usagePrefs.edit { putString(mac.uppercase(), u.connected(now).format()) }
     }
 
+    /** The IPv4 addresses frames of the household came from in the last 30 days; older ones are forgotten. */
+    fun peers(): List<Inet4Address> {
+        val now = System.currentTimeMillis() / 1000
+        val (keep, old) = peerPrefs.all.entries.partition { now - ((it.value as? Long) ?: 0) < REMEMBER_PEER_S }
+        if (old.isNotEmpty()) peerPrefs.edit { old.forEach { remove(it.key) } }
+        return keep.mapNotNull { runCatching { InetAddress.getByName(it.key) as? Inet4Address }.getOrNull() }
+    }
+
+    /** A frame of the household came from [ip]. Written at most once an hour per address. */
+    fun heard(ip: Inet4Address) {
+        val now = System.currentTimeMillis() / 1000
+        val key = ip.hostAddress ?: return
+        if (now - peerPrefs.getLong(key, 0) > 3600) peerPrefs.edit { putLong(key, now) }
+    }
+
     private companion object {
+        const val REMEMBER_PEER_S = 30L * 24 * 3600
         const val SENDER = "sender"
         const val NAME = "name"
         const val KEY = "key"

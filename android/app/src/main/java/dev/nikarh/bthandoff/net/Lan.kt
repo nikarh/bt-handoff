@@ -9,16 +9,23 @@ import java.net.InetAddress
 import java.net.InetSocketAddress
 import java.net.MulticastSocket
 import java.net.NetworkInterface
+import java.util.concurrent.ConcurrentHashMap
 import java.util.concurrent.Executors
 
 /**
  * Frames as UDP datagrams to 239.255.43.17:47417 (docs/protocol.md "Transports"), on every network interface that
- * has IPv4 and multicast. Holds a Wi-Fi multicast lock, without which many phones drop multicast while asleep.
+ * has IPv4 and multicast, and by unicast to the hosts of the household heard from before ([heard]): multicast doesn't
+ * always reach them (a phone's hotspot sends it out on mobile data). Holds a Wi-Fi multicast lock, without which many
+ * phones drop multicast while asleep.
  */
 class Lan(
     ctx: Context,
-    private val onFrame: (ByteArray) -> Unit,
+    private val onFrame: (ByteArray, Inet4Address) -> Unit,
+    known: Collection<Inet4Address> = emptyList(),
 ) {
+    /** Addresses a frame of the household came from: sent to directly as well. */
+    private val peers: MutableSet<Inet4Address> = ConcurrentHashMap.newKeySet<Inet4Address>().apply { addAll(known) }
+
     private val lock =
         ctx.getSystemService(WifiManager::class.java)?.createMulticastLock("bt-handoff")?.apply { setReferenceCounted(false) }
     private val sender = Executors.newSingleThreadExecutor()
@@ -46,7 +53,8 @@ class Lan(
                     val p = DatagramPacket(buf, buf.size)
                     try {
                         s.receive(p)
-                        onFrame(p.data.copyOfRange(p.offset, p.offset + p.length))
+                        val from = p.address as? Inet4Address
+                        if (from != null) onFrame(p.data.copyOfRange(p.offset, p.offset + p.length), from)
                     } catch (e: Exception) {
                         if (!s.isClosed) Log.w(TAG, "LAN receive: $e")
                     }
@@ -65,6 +73,11 @@ class Lan(
         for (i in interfaces) runCatching { s.joinGroup(InetSocketAddress(group, 0), i) }.onFailure { Log.w(TAG, "join on ${i.name}: $it") }
     }
 
+    /** A frame of the household, from another host, came from [from]: send to it directly from now on. */
+    fun heard(from: Inet4Address) {
+        peers += from
+    }
+
     fun send(frame: ByteArray) {
         sender.execute {
             val s = socket ?: return@execute
@@ -73,6 +86,12 @@ class Lan(
                     s.networkInterface = i
                     s.send(DatagramPacket(frame, frame.size, group, PORT))
                 }.onFailure { Log.w(TAG, "LAN send on ${i.name}: $it") }
+            }
+            val mine = interfaces.flatMap { it.inetAddresses.toList() }.toSet()
+            for (to in peers) {
+                if (to in mine) continue
+                runCatching { s.send(DatagramPacket(frame, frame.size, to, PORT)) }
+                    .onFailure { Log.d(TAG, "LAN send to ${to.hostAddress}: $it") }
             }
         }
     }
