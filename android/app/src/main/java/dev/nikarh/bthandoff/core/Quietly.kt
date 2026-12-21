@@ -5,5 +5,9 @@ package dev.nikarh.bthandoff.core
  * socket's group, a process that quit), where a failure leaves nothing to do.
  */
 inline fun quietly(block: () -> Unit) {
-    val _ = runCatching(block)
+    try {
+        block()
+    } catch (_: Throwable) {
+        // Nothing to do: it was gone already, or will be.
+    }
 }

@@ -37,3 +37,7 @@ updates:
     groups:
       gradle-minor-patch:
         update-types: ["minor", "patch"]
+    ignore:
+      # CodeQL reads Kotlin only below 2.4.30 ("Kotlin version 2.5.0 is too recent"); drop this once it reads newer.
+      - dependency-name: "org.jetbrains.kotlin*"
+        versions: [">= 2.4.30"]
