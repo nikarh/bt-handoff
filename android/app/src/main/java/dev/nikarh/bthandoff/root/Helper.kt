@@ -13,6 +13,7 @@ import android.content.ContextWrapper
 import android.os.Handler
 import android.os.Looper
 import android.os.Process
+import dev.nikarh.bthandoff.core.quietly
 import java.io.File
 import kotlin.system.exitProcess
 
@@ -145,7 +146,7 @@ object Helper {
     }
 
     private fun save() {
-        runCatching {
+        quietly {
             if (refused.isEmpty()) {
                 state.delete()
             } else {

@@ -25,7 +25,9 @@ val unsigned = providers.gradleProperty("bthandoff.unsigned").isPresent
 
 android {
     namespace = "dev.nikarh.bthandoff"
-    compileSdk = 37
+    compileSdk {
+        version = release(37) { minorApiLevel = 2 }
+    }
 
     defaultConfig {
         applicationId = "dev.nikarh.bthandoff"

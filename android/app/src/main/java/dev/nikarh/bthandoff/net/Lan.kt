@@ -3,6 +3,7 @@ package dev.nikarh.bthandoff.net
 import android.content.Context
 import android.net.wifi.WifiManager
 import android.util.Log
+import dev.nikarh.bthandoff.core.quietly
 import java.net.DatagramPacket
 import java.net.Inet4Address
 import java.net.InetAddress
@@ -77,7 +78,7 @@ class Lan(
     /** Joins the group on the interfaces there are now; called again when the networks change. */
     fun rejoin() {
         val s = socket ?: return
-        for (i in interfaces) runCatching { s.leaveGroup(InetSocketAddress(group, 0), i) }
+        for (i in interfaces) quietly { s.leaveGroup(InetSocketAddress(group, 0), i) }
         interfaces = usable()
         for (i in interfaces) runCatching { s.joinGroup(InetSocketAddress(group, 0), i) }.onFailure { Log.w(TAG, "join on ${i.name}: $it") }
     }

@@ -3,6 +3,7 @@ package dev.nikarh.bthandoff.bt
 import android.content.Context
 import android.util.Log
 import dev.nikarh.bthandoff.core.Control
+import dev.nikarh.bthandoff.core.quietly
 import kotlinx.coroutines.Dispatchers
 import kotlinx.coroutines.sync.Mutex
 import kotlinx.coroutines.sync.withLock
@@ -51,7 +52,7 @@ class RootControl private constructor(
         }
 
     fun close() {
-        runCatching {
+        quietly {
             output.write("quit\n")
             output.flush()
             process.waitFor(2, TimeUnit.SECONDS)
