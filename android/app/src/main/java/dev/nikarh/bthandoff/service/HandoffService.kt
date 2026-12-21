@@ -112,17 +112,16 @@ class HandoffService : Service() {
         val deliver: (ByteArray) -> Unit = { b -> s.launch { agent?.receive(b) } }
         val bleT = reg.adapter?.let { Ble(it, deliver) }
         ble = bleT
-        val me = store.sender
         val lanT =
             Lan(this, { b, from ->
                 s.launch {
-                    // A frame of the household from another host: its address is sent to directly from now on.
-                    val f = household.decode(b)
-                    if (f != null && f.sender != me) {
-                        lan?.heard(from)
-                        store.heard(from)
+                    // A new frame of the household from another host: its address is sent to directly from now on.
+                    agent?.receive(b) {
+                        if (Lan.isLocal(from)) {
+                            lan?.heard(from)
+                            store.heard(from)
+                        }
                     }
-                    agent?.receive(b)
                 }
             }, known = store.peers())
         lan = lanT

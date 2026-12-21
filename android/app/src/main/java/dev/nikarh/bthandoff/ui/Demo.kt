@@ -38,7 +38,11 @@ object Demo {
         name: String,
         kind: Kind,
         where: Where,
-    ) = DeviceState(LocalDevice(mac, name, kind), where, moving = false)
+    ) = DeviceState(
+        LocalDevice(mac, name, kind, if (kind == Kind.INPUT) "ic_bt_misc_hid" else "ic_bt_headphones_a2dp"),
+        where,
+        moving = false,
+    )
 
     fun handle(
         ctx: Context,

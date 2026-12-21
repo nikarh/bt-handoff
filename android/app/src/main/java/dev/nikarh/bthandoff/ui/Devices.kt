@@ -1,5 +1,6 @@
 package dev.nikarh.bthandoff.ui
 
+import android.annotation.SuppressLint
 import android.content.Intent
 import android.provider.Settings
 import androidx.compose.animation.animateColorAsState
@@ -31,19 +32,26 @@ import androidx.compose.runtime.setValue
 import androidx.compose.ui.Alignment
 import androidx.compose.ui.Modifier
 import androidx.compose.ui.draw.clip
+import androidx.compose.ui.graphics.asImageBitmap
+import androidx.compose.ui.graphics.painter.BitmapPainter
+import androidx.compose.ui.graphics.painter.Painter
 import androidx.compose.ui.platform.LocalContext
 import androidx.compose.ui.platform.LocalDensity
+import androidx.compose.ui.platform.LocalResources
 import androidx.compose.ui.res.painterResource
 import androidx.compose.ui.text.style.TextAlign
 import androidx.compose.ui.text.style.TextOverflow
 import androidx.compose.ui.unit.Dp
 import androidx.compose.ui.unit.dp
+import androidx.core.content.res.ResourcesCompat
+import androidx.core.graphics.drawable.toBitmap
 import androidx.lifecycle.Lifecycle
 import androidx.lifecycle.compose.LifecycleEventEffect
 import androidx.lifecycle.compose.collectAsStateWithLifecycle
 import dev.nikarh.bthandoff.R
 import dev.nikarh.bthandoff.core.DeviceState
 import dev.nikarh.bthandoff.core.Kind
+import dev.nikarh.bthandoff.core.LocalDevice
 import dev.nikarh.bthandoff.core.Store
 import dev.nikarh.bthandoff.core.Usage
 import dev.nikarh.bthandoff.core.Where
@@ -144,7 +152,7 @@ fun DeviceRow(
     ) {
         Box(Modifier.size(40.dp).clip(CircleShape).background(circle), contentAlignment = Alignment.Center) {
             Icon(
-                painterResource(if (d.device.kind == Kind.INPUT) R.drawable.ic_gamepad else R.drawable.ic_headset),
+                deviceIcon(d.device),
                 contentDescription = null,
                 tint = glyph,
                 modifier = Modifier.size(24.dp),
@@ -217,11 +225,39 @@ fun NoDevices(
     }
 }
 
-/** A line under the list: what this phone can move, or why nothing is. */
+/** A line under the list, only when something is off: why nothing can move yet. */
 fun controlNote(l: Listing): String =
     when {
         !l.running -> l.note.ifEmpty { "Starting…" }
-        !l.bluetooth -> "Bluetooth is off: it is turned on when you move a device here"
-        l.tier == "root" -> "Tap a device to move it here: headphones, speakers, gamepads and keyboards"
-        else -> "Tap a device to move it here. Gamepads and keyboards need root."
+        !l.bluetooth -> "Bluetooth is off: moving a device turns it on"
+        else -> ""
     }
+
+/**
+ * The system's own icon for a device, the one Settings shows: loaded from the framework by name, so the app carries
+ * none of them and they look like the rest of the phone. The app's own icon where a system doesn't have it.
+ */
+@SuppressLint("DiscouragedApi") // by name on purpose: these framework drawables have no public ids
+@Composable
+fun deviceIcon(d: LocalDevice): Painter {
+    // Configuration-aware: a theme or density change loads the icon again
+    val res = LocalResources.current
+    val size = with(LocalDensity.current) { 24.dp.roundToPx() }
+    val system =
+        remember(d.icon, size, res) {
+            if (d.icon.isEmpty()) return@remember null
+            runCatching {
+                val id = res.getIdentifier(d.icon, "drawable", "android")
+                if (id == 0) {
+                    null
+                } else {
+                    ResourcesCompat
+                        .getDrawable(res, id, null)
+                        ?.toBitmap(size, size)
+                        ?.asImageBitmap()
+                        ?.let { BitmapPainter(it) }
+                }
+            }.getOrNull()
+        }
+    return system ?: painterResource(if (d.kind == Kind.INPUT) R.drawable.ic_gamepad else R.drawable.ic_headset)
+}

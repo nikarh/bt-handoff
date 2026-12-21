@@ -26,6 +26,8 @@ data class LocalDevice(
     val mac: String,
     val name: String,
     val kind: Kind,
+    /** The system's own icon for it, by name among the framework's drawables, as Settings shows it. */
+    val icon: String = "",
 )
 
 sealed interface Where {
@@ -153,11 +155,15 @@ class Agent(
     fun receive(
         bytes: ByteArray,
         viaRelay: Boolean = false,
+        onNew: (() -> Unit)? = null,
     ) {
         val f = household.decode(bytes) ?: return
         // Every copy counts, the first one or not: the host is reachable without the relay.
         if (!viaRelay && f.sender != self) heardLocally[f.sender] = now()
         if (!inbox.accept(f)) return
+        // Only a frame first seen now, before it is answered (so the answer goes to its sender directly too): a copy
+        // replayed from a forged address must not make this phone send there.
+        if (f.sender != self) onNew?.invoke()
         log("in  $f")
         handle(f)
     }

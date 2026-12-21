@@ -72,14 +72,25 @@ class Store(
         val now = System.currentTimeMillis() / 1000
         val (keep, old) = peerPrefs.all.entries.partition { now - ((it.value as? Long) ?: 0) < REMEMBER_PEER_S }
         if (old.isNotEmpty()) peerPrefs.edit { old.forEach { remove(it.key) } }
-        return keep.mapNotNull { runCatching { InetAddress.getByName(it.key) as? Inet4Address }.getOrNull() }
+        return keep
+            .mapNotNull { runCatching { InetAddress.getByName(it.key) as? Inet4Address }.getOrNull() }
+            .filter {
+                dev.nikarh.bthandoff.net.Lan
+                    .isLocal(it)
+            }
     }
 
     /** A frame of the household came from [ip]. Written at most once an hour per address. */
     fun heard(ip: Inet4Address) {
         val now = System.currentTimeMillis() / 1000
         val key = ip.hostAddress ?: return
-        if (now - peerPrefs.getLong(key, 0) > 3600) peerPrefs.edit { putLong(key, now) }
+        if (now - peerPrefs.getLong(key, 0) <= 3600) return
+        peerPrefs.edit {
+            putLong(key, now)
+            // At most 32: the oldest goes
+            val all = peerPrefs.all.filterKeys { it != key }
+            if (all.size >= dev.nikarh.bthandoff.net.Lan.MAX_PEERS) all.minByOrNull { (it.value as? Long) ?: 0 }?.let { remove(it.key) }
+        }
     }
 
     private companion object {

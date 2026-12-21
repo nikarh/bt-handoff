@@ -49,10 +49,19 @@ class Lan(
         thread =
             Thread({
                 val buf = ByteArray(512)
+                var second = 0L
+                var taken = 0
                 while (!s.isClosed) {
                     val p = DatagramPacket(buf, buf.size)
                     try {
                         s.receive(p)
+                        // A flood costs a bounded share of a core (each frame needs an HMAC): the rest is dropped unread
+                        val t = System.nanoTime() / 1_000_000_000
+                        if (t != second) {
+                            second = t
+                            taken = 0
+                        }
+                        if (++taken > RECEIVE_PER_SEC) continue
                         val from = p.address as? Inet4Address
                         if (from != null) onFrame(p.data.copyOfRange(p.offset, p.offset + p.length), from)
                     } catch (e: Exception) {
@@ -75,7 +84,7 @@ class Lan(
 
     /** A frame of the household, from another host, came from [from]: send to it directly from now on. */
     fun heard(from: Inet4Address) {
-        peers += from
+        if (isLocal(from) && (from in peers || peers.size < MAX_PEERS)) peers += from
     }
 
     fun send(frame: ByteArray) {
@@ -114,5 +123,15 @@ class Lan(
         private const val TAG = "BtHandoff"
         const val GROUP = "239.255.43.17"
         const val PORT = 47417
+        const val RECEIVE_PER_SEC = 200
+        const val MAX_PEERS = 32
+
+        /** Private, link-local or CGNAT (Tailscale): never a public address, so no frame makes this phone send to the internet. */
+        fun isLocal(ip: Inet4Address): Boolean {
+            val b = ip.address
+            val a0 = b[0].toInt() and 0xFF
+            val a1 = b[1].toInt() and 0xFF
+            return ip.isSiteLocalAddress || ip.isLinkLocalAddress || (a0 == 100 && (a1 and 0xC0) == 64)
+        }
     }
 }

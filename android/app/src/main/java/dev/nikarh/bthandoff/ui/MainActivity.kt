@@ -177,7 +177,7 @@ private fun Home(
                     DeviceRow(d, onMove = { onMove(d.device.mac) }, modifier = Modifier.animateItem())
                 }
             }
-            if (devices.isNotEmpty() || (!l.running && permitted && hasKey)) {
+            if (controlNote(l).isNotEmpty() && (devices.isNotEmpty() || (!l.running && permitted && hasKey))) {
                 item(key = "note") {
                     Text(
                         controlNote(l),

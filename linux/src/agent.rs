@@ -375,9 +375,14 @@ impl Agent {
 
     /// A frame from the local network: its sender is sent to directly from now on, when it is one of ours.
     pub async fn on_lan_frame(&self, bytes: &[u8], from: std::net::Ipv4Addr) {
-        // Only a frame first seen now: a copy replayed from a forged address must not make this host send there
-        if self.on_frame(bytes, Via::Lan).await == Heard::New
-            && crate::net::is_local(from)
+        self.on_frame_from(bytes, Via::Lan, Some(from)).await;
+    }
+
+    /// The sender of a new frame from the local network is sent to directly from now on: recorded before the frame is
+    /// answered, so that the answer goes there too. Only a frame first seen now: a copy replayed from a forged address
+    /// must not make this host send there.
+    async fn heard_at(&self, from: std::net::Ipv4Addr) {
+        if crate::net::is_local(from)
             && let Some(lan) = &self.lan
         {
             lan.heard(from);
@@ -443,6 +448,10 @@ impl Agent {
 
     /// Says whether the frame was one of the household's, from another host, and whether it was new.
     pub async fn on_frame(&self, bytes: &[u8], via: Via) -> Heard {
+        self.on_frame_from(bytes, via, None).await
+    }
+
+    async fn on_frame_from(&self, bytes: &[u8], via: Via, from: Option<std::net::Ipv4Addr>) -> Heard {
         let frame = match self.cfg.keys.decode(bytes) {
             Ok(f) => f,
             Err(e) => {
@@ -458,6 +467,9 @@ impl Agent {
         }
         if !self.lock().dedupe.fresh(&frame, protocol::now_secs()) {
             return Heard::Again;
+        }
+        if let Some(from) = from {
+            self.heard_at(from).await;
         }
         tracing::debug!("received {:?} {} from {}", frame.kind, hex(&frame.device), hex(&frame.sender));
         let known = self.lock().state.names.contains_key(&hex(&frame.sender));

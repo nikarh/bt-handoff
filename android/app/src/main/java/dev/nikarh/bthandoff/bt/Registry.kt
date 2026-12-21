@@ -109,7 +109,7 @@ class Registry(
     fun devices(): List<LocalDevice> =
         runCatching { adapter?.bondedDevices.orEmpty() }
             .getOrDefault(emptySet())
-            .mapNotNull { d -> kind(d)?.let { LocalDevice(d.address, d.alias ?: d.name ?: d.address, it) } }
+            .mapNotNull { d -> kind(d)?.let { LocalDevice(d.address, d.alias ?: d.name ?: d.address, it, icon(d)) } }
 
     fun device(mac: String): BluetoothDevice? = adapter?.getRemoteDevice(mac)
 
@@ -144,6 +144,46 @@ class Registry(
         const val HID_CONNECTION_STATE_CHANGED = "android.bluetooth.input.profile.action.CONNECTION_STATE_CHANGED"
         val PROFILES = listOf(BluetoothProfile.HEADSET, BluetoothProfile.A2DP, HID_HOST)
         private val HID_UUIDS = setOf("00001124-0000-1000-8000-00805f9b34fb", "00001812-0000-1000-8000-00805f9b34fb")
+        private const val A2DP_SINK = "0000110b-0000-1000-8000-00805f9b34fb"
+        private const val ASHA = "0000fdf0-0000-1000-8000-00805f9b34fb"
+
+        /**
+         * The framework drawable Settings shows for the device (SettingsLib's BluetoothUtils): headphones for anything
+         * that plays music, a headset for calls only, a keyboard, a mouse, other input, a hearing aid.
+         */
+        fun icon(d: BluetoothDevice): String {
+            val cls = runCatching { d.bluetoothClass }.getOrNull()
+            val uuids = runCatching { d.uuids.orEmpty().map { it.toString().lowercase() } }.getOrDefault(emptyList())
+            return when {
+                ASHA in uuids -> {
+                    "ic_bt_hearing_aid"
+                }
+
+                cls?.majorDeviceClass == BluetoothClass.Device.Major.PERIPHERAL -> {
+                    when {
+                        cls.deviceClass and 0x40 != 0 -> "ic_lockscreen_ime"
+                        cls.deviceClass and 0x80 != 0 -> "ic_bt_pointing_hid"
+                        else -> "ic_bt_misc_hid"
+                    }
+                }
+
+                cls?.majorDeviceClass == BluetoothClass.Device.Major.AUDIO_VIDEO -> {
+                    val callsOnly =
+                        cls.deviceClass in
+                            setOf(BluetoothClass.Device.AUDIO_VIDEO_HANDSFREE, BluetoothClass.Device.AUDIO_VIDEO_WEARABLE_HEADSET) &&
+                            A2DP_SINK !in uuids && uuids.isNotEmpty()
+                    if (callsOnly) "ic_bt_headset_hfp" else "ic_bt_headphones_a2dp"
+                }
+
+                uuids.any { it in HID_UUIDS } -> {
+                    "ic_bt_misc_hid"
+                }
+
+                else -> {
+                    "ic_settings_bluetooth"
+                }
+            }
+        }
 
         fun kind(d: BluetoothDevice): Kind? {
             val major = runCatching { d.bluetoothClass?.majorDeviceClass }.getOrNull()
