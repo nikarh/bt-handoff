@@ -5,6 +5,24 @@ plugins {
     alias(libs.plugins.kotlin.compose)
 }
 
+// One version for the app and the Linux daemon: linux/Cargo.toml's (scripts/bump-version.sh changes it), with
+// BT_HANDOFF_VERSION_SUFFIX appended for the builds of main (-dev.205+abc1234). The version code is the number of
+// commits up to the build (BT_HANDOFF_VERSION_CODE, set by CI): main's history is linear and never rewritten, so it
+// only grows, from release to build of main to the next release.
+val cargoVersion =
+    rootProject
+        .file("../linux/Cargo.toml")
+        .readLines()
+        .first { it.startsWith("version = ") }
+        .substringAfter('"')
+        .substringBefore('"')
+val versionSuffix = providers.environmentVariable("BT_HANDOFF_VERSION_SUFFIX").getOrElse("")
+val buildNumber = providers.environmentVariable("BT_HANDOFF_VERSION_CODE").map(String::toInt).getOrElse(1)
+
+// Release APKs are signed with the debug key for development, or left unsigned (-Pbthandoff.unsigned) for CI, which
+// signs them with the release key in a job of their own.
+val unsigned = providers.gradleProperty("bthandoff.unsigned").isPresent
+
 android {
     namespace = "dev.nikarh.bthandoff"
     compileSdk = 37
@@ -13,15 +31,15 @@ android {
         applicationId = "dev.nikarh.bthandoff"
         minSdk = 31
         targetSdk = 36
-        versionCode = 1
-        versionName = "0.1.0"
+        versionCode = buildNumber
+        versionName = cargoVersion + versionSuffix
     }
 
     buildTypes {
         release {
             // The root helper is started by class name through app_process, so names must stay.
             isMinifyEnabled = false
-            signingConfig = signingConfigs.getByName("debug")
+            signingConfig = if (unsigned) null else signingConfigs.getByName("debug")
         }
     }
 
