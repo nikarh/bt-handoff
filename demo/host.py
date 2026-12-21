@@ -5,7 +5,8 @@ host.py <vm dir> <work dir> <width> <height>
 
 The laptop's screen is what the VM's monitor shows, over VNC; the phone's comes from the emulator's gRPC stream. Frames
 go to <work>/laptop/ and <work>/phone/ as raw pixels, with their times in <work>/<screen>.times; what the scene asked
-for (see guest/main.py) goes to <work>/events.json. Times are in seconds from @@ RECORD.
+for (see guest/main.py), and where the phone was touched, go to <work>/events.json. Times are in seconds from
+@@ RECORD.
 
 The network: the VM and the emulator each sit behind their own NAT, where the other end is 10.0.2.2. Both send their
 frames to 10.0.2.2:47417, which is a hub here that hands every datagram to both (the VM's port 47417 is forwarded from
@@ -193,11 +194,23 @@ def locate(text):
     adb("shell", "uiautomator", "dump", "/sdcard/ui.xml")
     tree = ET.fromstring(adb("shell", "cat", "/sdcard/ui.xml"))
     for node in tree.iter("node"):
-        if node.get("text") == text:
+        if text in (node.get("text"), node.get("content-desc")):
             x0, y0, x1, y1 = map(int, re.findall(r"\d+", node.get("bounds")))
             located[text] = ((x0 + x1) // 2, (y0 + y1) // 2)
             return
     print(f"    not on the phone's screen: {text}", flush=True)
+
+
+PHONE_SCREEN = (1080, 2400)
+SWIPE = (540, 10, 540, 1600, 0.4)  # the notifications pulled down: from, to, seconds
+
+
+def touched(kind, *where):
+    """Where a finger touched the phone, for compose.py to draw it: fractions of the screen, when it ended"""
+    if recording.is_set():
+        w, h = PHONE_SCREEN
+        xy = [v / (w if n % 2 == 0 else h) for n, v in enumerate(where[:4])]
+        events.append({"t": time.monotonic() - start, "what": kind, "arg": " ".join(f"{v:.4f}" for v in [*xy, *where[4:]])})
 
 
 def on_phone(arg):
@@ -205,9 +218,23 @@ def on_phone(arg):
     if what == "locate":
         locate(rest)
     elif what == "tap":
-        if rest not in located:
-            locate(rest)
-        adb("shell", "input", "tap", *map(str, located[rest]))
+        if m := re.fullmatch(r"(\d+),(\d+)", rest):  # a place on the screen
+            x, y = int(m[1]), int(m[2])
+        else:  # the text there, found in the accessibility tree: 2 to 3 seconds
+            if rest not in located:
+                locate(rest)
+            if rest not in located:
+                return
+            x, y = located.pop(rest)
+            print(f"    {rest} is at {x},{y}", flush=True)
+        adb("shell", "input", "tap", str(x), str(y))
+        touched("TAP", x, y)
+    elif what in ("shade", "swipe"):  # the notifications pulled down, or a swipe x0,y0,x1,y1,seconds
+        x0, y0, x1, y1, seconds = SWIPE if what == "shade" else map(float, rest.split(","))
+        adb("shell", "input", "swipe", *(str(round(v)) for v in (x0, y0, x1, y1, seconds * 1000)))
+        touched("SWIPE", x0, y0, x1, y1, seconds)
+    elif what == "home":
+        adb("shell", "input", "keyevent", "KEYCODE_HOME")
     elif what == "start":
         adb("shell", "am", "start", "-W", "-n", "dev.nikarh.bthandoff/.ui.MainActivity")
     else:
@@ -259,8 +286,6 @@ while not finished and time.time() < deadline:
             time.sleep(0.2)
             stopped.set()
         elif what == "PHONE":
-            if recording.is_set() and not arg.startswith("locate"):
-                events.append({"t": t, "what": "PHONE", "arg": arg})
             thread(on_phone, arg)
         elif what == "END":
             finished = True

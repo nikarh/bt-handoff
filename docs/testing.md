@@ -29,7 +29,7 @@ host can't be moved this way.
 |---|---|---|
 | 1 | Headphones connected to the phone. On the laptop: `bt-handoff list` | the headphones show `on <phone name>` |
 | 2 | Headphones connected to the laptop. On the phone: tile → picker | they show as on the laptop |
-| 3 | Music playing on the phone. On the laptop: `bt-handoff take xm4` (or `bt-handoff menu`) | the phone shows "WH-1000XM4 moved to ThinkPad"; the headphones play the laptop within ~10 s; `take` prints "is here" |
+| 3 | Music playing on the phone. On the laptop: `bt-handoff take xm4` (or `bt-handoff menu`) | the phone shows "WH-1000XM4 moved to Laptop"; the headphones play the laptop within ~10 s; `take` prints "is here" |
 | 4 | Then: tile → picker → **Move here** on the phone | the reverse; a notification on the laptop |
 | 5 | Right after 3 or 4: switch the headphones off and on | they end up on the host that took them, not the previous one |
 | 6 | Wait 60 s after a move, then on the old host connect them by hand | it works (the refusal has expired) |

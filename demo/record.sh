@@ -1,11 +1,11 @@
 #!/bin/sh
-# Records the animations of the README from real runs: demo/record.sh [scene]...
+# Records the animations of the README from real runs: demo/record.sh [scene]... (handoff, app; both by default)
 #
-# A Linux VM (sway, the Quickshell panel of examples/quickshell, the bt-handoff daemon) and an Android emulator (the
-# app, a debug build) on one virtual network, in a container. Neither has Bluetooth, so both simulate the same few
-# paired devices (guest/bluez.py, android/.../bt/Simulated.kt); everything else is what ships. The animations land in
-# demo/out/; copy them to docs/media/ once they look right. Needs KVM, podman, and the Android SDK with the emulator
-# (mise run android:sdk android:emulator-sdk).
+# A Linux VM (sway, Waybar, the Quickshell panel of examples/quickshell, the bt-handoff daemon) and an Android
+# emulator (the app, a debug build) on one virtual network, in a container. Neither has Bluetooth, so both simulate
+# the same few paired devices (guest/bluez.py, android/.../bt/Simulated.kt); everything else is what ships. The
+# animations land in demo/out/; copy them to docs/media/ once they look right. Needs KVM, podman, and the Android SDK
+# with the emulator (mise run android:sdk android:emulator-sdk).
 set -e
 cd "$(dirname "$0")/.."
 mise run linux:build > /dev/null

@@ -1,0 +1,169 @@
+/* Waybar's style on nikarh's desktop (their dotfiles), with the modules the VM's bar has */
+* {
+  border: none;
+  border-radius: 0;
+  min-height: 0;
+}
+
+/* No GTK theme in the VM: its default would draw boxes behind the labels */
+label {
+  background: none;
+}
+
+window#waybar {
+  font-family: Hack Nerd Font Propo;
+  font-size: 20px;
+
+  background-color: #282a36;
+  border-bottom: 1px solid #23252f;
+  color: #ced9e0;
+}
+
+#workspaces {
+  margin: 0 4px 0 0;
+}
+
+#workspaces button {
+  padding: 0 5px;
+  background-color: transparent;
+  /* Use box-shadow instead of border so the text isn't offset */
+  box-shadow: inset 0 -2px transparent;
+}
+
+#workspaces button.focused {
+  color: white;
+  box-shadow: inset 0 -3px rgba(255, 255, 255, 0.8);
+}
+
+#clock,
+#memory,
+#disk {
+  color: #738694;
+}
+
+#controls {
+  margin-left: 10px;
+  padding: 0 8px;
+  background: rgba(0, 0, 0, 0.2);
+}
+
+#controls #custom-display,
+#controls #custom-notifications,
+#controls #bluetooth,
+#controls #custom-network,
+#controls #custom-volume {
+  color: #ced9e0;
+  font-size: 22px;
+  padding: 0 4px;
+  min-width: 22px;
+}
+
+#controls #custom-display:hover,
+#controls #custom-notifications:hover,
+#controls #bluetooth:hover,
+#controls #custom-network:hover,
+#controls #custom-volume:hover {
+  color: white;
+}
+
+#controls #bluetooth.off,
+#controls #bluetooth.disabled {
+  color: #738694;
+}
+
+/* The battery, like a Mac's: the number in a box filled up to the level. The tab on the right is a shadow: a copy of
+   the box, smaller by 5px on each side and moved 7px right, so that only 2px of it show past the box */
+@define-color battery rgba(206, 217, 224, 0.75);
+@define-color battery-fill rgba(206, 217, 224, 0.4);
+@define-color battery-charging #8fd18f;
+@define-color battery-low #db6e6e;
+@define-color battery-warning #f1c67a; /* the amber of the volume above 100% */
+@define-color battery-warning-fill rgba(241, 198, 122, 0.65);
+@define-color battery-low-fill rgba(219, 110, 110, 0.65);
+
+#controls #custom-battery {
+  font-family: Cantarell;
+  font-size: 12px;
+  font-weight: bold;
+  color: #f5f8fa;
+  min-width: 26px;
+  padding: 0 3px;
+  margin: 9px 10px 9px 8px;
+  border: 1.5px solid @battery;
+  border-radius: 5px;
+  box-shadow: 7px 0 0 -5px @battery;
+}
+
+#controls #custom-battery.charging,
+#controls #custom-battery.plugged,
+#controls #custom-battery.full {
+  border-color: @battery-charging;
+  box-shadow: 7px 0 0 -5px @battery-charging;
+}
+
+/* On battery: amber at 30% and below, red at 20% and below, blinking at 5% */
+#controls #custom-battery.p25:not(.charging):not(.plugged),
+#controls #custom-battery.p30:not(.charging):not(.plugged) {
+  color: #f8deb0;
+  border-color: @battery-warning;
+  box-shadow: 7px 0 0 -5px @battery-warning;
+}
+
+#controls #custom-battery.p5:not(.charging):not(.plugged),
+#controls #custom-battery.p10:not(.charging):not(.plugged),
+#controls #custom-battery.p15:not(.charging):not(.plugged),
+#controls #custom-battery.p20:not(.charging):not(.plugged) {
+  color: #f5a3a3;
+  border-color: @battery-low;
+  box-shadow: 7px 0 0 -5px @battery-low;
+}
+
+@keyframes blink {
+  to {
+    border-color: @battery;
+  }
+}
+
+#controls #custom-battery.p5:not(.charging):not(.plugged) {
+  animation-name: blink;
+  animation-duration: 0.5s;
+  animation-timing-function: linear;
+  animation-iteration-count: infinite;
+  animation-direction: alternate;
+}
+
+/* The fill in amber and red too, on battery */
+#controls #custom-battery.p5:not(.charging):not(.plugged) { background-image: linear-gradient(to right, @battery-low-fill 5%, transparent 5%); }
+#controls #custom-battery.p10:not(.charging):not(.plugged) { background-image: linear-gradient(to right, @battery-low-fill 10%, transparent 10%); }
+#controls #custom-battery.p15:not(.charging):not(.plugged) { background-image: linear-gradient(to right, @battery-low-fill 15%, transparent 15%); }
+#controls #custom-battery.p20:not(.charging):not(.plugged) { background-image: linear-gradient(to right, @battery-low-fill 20%, transparent 20%); }
+#controls #custom-battery.p25:not(.charging):not(.plugged) { background-image: linear-gradient(to right, @battery-warning-fill 25%, transparent 25%); }
+#controls #custom-battery.p30:not(.charging):not(.plugged) { background-image: linear-gradient(to right, @battery-warning-fill 30%, transparent 30%); }
+
+/* The fill: its class is the next 5% up */
+#controls #custom-battery.p5 { background-image: linear-gradient(to right, @battery-fill 5%, transparent 5%); }
+#controls #custom-battery.p10 { background-image: linear-gradient(to right, @battery-fill 10%, transparent 10%); }
+#controls #custom-battery.p15 { background-image: linear-gradient(to right, @battery-fill 15%, transparent 15%); }
+#controls #custom-battery.p20 { background-image: linear-gradient(to right, @battery-fill 20%, transparent 20%); }
+#controls #custom-battery.p25 { background-image: linear-gradient(to right, @battery-fill 25%, transparent 25%); }
+#controls #custom-battery.p30 { background-image: linear-gradient(to right, @battery-fill 30%, transparent 30%); }
+#controls #custom-battery.p35 { background-image: linear-gradient(to right, @battery-fill 35%, transparent 35%); }
+#controls #custom-battery.p40 { background-image: linear-gradient(to right, @battery-fill 40%, transparent 40%); }
+#controls #custom-battery.p45 { background-image: linear-gradient(to right, @battery-fill 45%, transparent 45%); }
+#controls #custom-battery.p50 { background-image: linear-gradient(to right, @battery-fill 50%, transparent 50%); }
+#controls #custom-battery.p55 { background-image: linear-gradient(to right, @battery-fill 55%, transparent 55%); }
+#controls #custom-battery.p60 { background-image: linear-gradient(to right, @battery-fill 60%, transparent 60%); }
+#controls #custom-battery.p65 { background-image: linear-gradient(to right, @battery-fill 65%, transparent 65%); }
+#controls #custom-battery.p70 { background-image: linear-gradient(to right, @battery-fill 70%, transparent 70%); }
+#controls #custom-battery.p75 { background-image: linear-gradient(to right, @battery-fill 75%, transparent 75%); }
+#controls #custom-battery.p80 { background-image: linear-gradient(to right, @battery-fill 80%, transparent 80%); }
+#controls #custom-battery.p85 { background-image: linear-gradient(to right, @battery-fill 85%, transparent 85%); }
+#controls #custom-battery.p90 { background-image: linear-gradient(to right, @battery-fill 90%, transparent 90%); }
+#controls #custom-battery.p95 { background-image: linear-gradient(to right, @battery-fill 95%, transparent 95%); }
+#controls #custom-battery.p100 { background-image: linear-gradient(to right, @battery-fill 100%, transparent 100%); }
+
+/* Separator */
+#custom-div {
+  color: #30404d;
+  padding: 0 10px;
+}

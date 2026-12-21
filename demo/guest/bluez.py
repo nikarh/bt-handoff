@@ -19,6 +19,7 @@ DEVICES = [
     # address, name, icon, class of device, battery
     ("4C:87:5D:1A:2B:3C", "WH-1000XM5", "audio-headphones", 0x240404, 80),
     ("F8:5C:7D:4E:5F:60", "JBL Flip 6", "audio-card", 0x240414, 60),
+    ("3C:28:6D:7E:8F:90", "Pixel Buds Pro 2", "audio-headphones", 0x240404, 70),
     ("9C:AA:1B:2C:3D:4E", "Xbox Wireless Controller", "input-gaming", 0x000508, None),
 ]
 A2DP_SINK = "0000110b-0000-1000-8000-00805f9b34fb"

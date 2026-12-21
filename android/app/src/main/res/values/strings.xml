@@ -9,4 +9,10 @@
     <string name="moved">%1$s moved to %2$s</string>
     <string name="status_no_permission">Bluetooth access isn\'t allowed</string>
     <string name="status_no_key">Set the household key in settings</string>
+    <string name="channel_updates">Updates</string>
+    <string name="update_title">BT handoff %1$s is out</string>
+    <string name="update_text">Tap to install it</string>
+    <string name="update_downloading">Downloading %1$s…</string>
+    <string name="update_installing">Installing…</string>
+    <string name="update_failed">Not installed: %1$s</string>
 </resources>

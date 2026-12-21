@@ -1,0 +1,74 @@
+// Waybar as on nikarh's desktop (their dotfiles), cut to the VM's screen. What a VM has no hardware for (a battery,
+// sound, Wi-Fi) shows fixed values; the Bluetooth icon is Waybar's own, over the simulated BlueZ, and opens the panel
+// of examples/quickshell
+{
+  "height": 36,
+  "modules-left": [
+    "sway/workspaces"
+  ],
+  "modules-right": [
+    "disk",
+    "custom/div",
+    "memory",
+    "custom/div",
+    "clock",
+    "group/controls"
+  ],
+  "sway/workspaces": {
+    "all-outputs": false,
+    "format": "{name}"
+  },
+  "disk": {
+    "format": "󰋊 {specific_free:0.0f}<span size='small' color='#73869499'>GiB</span>",
+    "unit": "GiB"
+  },
+  "memory": {
+    "format": " {avail:0.0f}<span size='small' color='#73869499'>GiB</span>"
+  },
+  "clock": {
+    "format": "{:%a %d %b %R}"
+  },
+  "group/controls": {
+    "orientation": "inherit",
+    "modules": [
+      "custom/battery",
+      "custom/display",
+      "bluetooth",
+      "custom/volume",
+      "custom/network",
+      "custom/notifications"
+    ]
+  },
+  "custom/battery": {
+    "exec": "echo '{\"text\": \"88\", \"class\": \"p90\"}'",
+    "return-type": "json",
+    "interval": "once"
+  },
+  "custom/display": {
+    "format": "󰍹",
+    "tooltip": false
+  },
+  "bluetooth": {
+    "format": "󰂯",
+    "format-connected": "󰂱",
+    "format-off": "󰂲",
+    "tooltip": false,
+    "on-click": "quickshell -p /opt/panel ipc call bluetooth toggle"
+  },
+  "custom/volume": {
+    "format": "<span font_family='Bar Icons'><span alpha='25%'>&#x100013;</span>&#x100012;&#x100011;&#x100010;</span>",
+    "tooltip": false
+  },
+  "custom/network": {
+    "format": "<span font_family='Bar Icons'>&#x100003;&#x100002;&#x100001;&#x100000;</span>",
+    "tooltip": false
+  },
+  "custom/notifications": {
+    "format": "󰂚",
+    "tooltip": false
+  },
+  "custom/div": {
+    "format": "",
+    "tooltip": false
+  }
+}

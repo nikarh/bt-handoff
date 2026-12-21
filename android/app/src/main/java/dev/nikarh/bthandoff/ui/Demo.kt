@@ -22,7 +22,7 @@ import kotlinx.coroutines.launch
 object Demo {
     private const val EXTRA = "dev.nikarh.bthandoff.DEMO"
     private const val PICKER = "dev.nikarh.bthandoff.PICKER"
-    private const val LAPTOP = "ThinkPad"
+    private const val LAPTOP = "Laptop"
     private const val MOVE_MS = 1_500L
 
     val listing = MutableStateFlow<Listing?>(null)
