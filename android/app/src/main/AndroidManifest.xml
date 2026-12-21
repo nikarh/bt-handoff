@@ -13,6 +13,11 @@
     <uses-permission android:name="android.permission.FOREGROUND_SERVICE_CONNECTED_DEVICE" />
     <uses-permission android:name="android.permission.RECEIVE_BOOT_COMPLETED" />
     <uses-permission android:name="android.permission.CAMERA" />
+    <!-- Updates from the releases on GitHub, installed when the user asks (service/Updater.kt) -->
+    <uses-permission android:name="android.permission.REQUEST_INSTALL_PACKAGES" />
+    <uses-permission android:name="android.permission.UPDATE_PACKAGES_WITHOUT_USER_ACTION" />
+    <!-- For the Battery item in settings: some phones stop background apps that aren't exempt -->
+    <uses-permission android:name="android.permission.REQUEST_IGNORE_BATTERY_OPTIMIZATIONS" />
 
     <uses-feature android:name="android.hardware.bluetooth" android:required="true" />
     <uses-feature android:name="android.hardware.bluetooth_le" android:required="true" />
@@ -49,6 +54,10 @@
             android:launchMode="singleTask"
             android:taskAffinity="dev.nikarh.bthandoff.picker"
             android:theme="@style/Theme.BtHandoff.Picker" />
+
+        <receiver
+            android:name=".service.InstallReceiver"
+            android:exported="false" />
 
         <service
             android:name=".service.HandoffService"

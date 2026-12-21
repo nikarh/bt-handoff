@@ -1,5 +1,6 @@
 package dev.nikarh.bthandoff.ui
 
+import android.annotation.SuppressLint
 import android.content.ClipData
 import android.content.ClipDescription
 import android.content.ClipboardManager
@@ -8,6 +9,7 @@ import android.content.pm.ApplicationInfo
 import android.os.Build
 import android.os.Bundle
 import android.os.PersistableBundle
+import android.os.PowerManager
 import androidx.activity.ComponentActivity
 import androidx.activity.compose.BackHandler
 import androidx.activity.compose.setContent
@@ -46,12 +48,14 @@ import androidx.compose.runtime.LaunchedEffect
 import androidx.compose.runtime.getValue
 import androidx.compose.runtime.mutableStateOf
 import androidx.compose.runtime.remember
+import androidx.compose.runtime.rememberCoroutineScope
 import androidx.compose.runtime.setValue
 import androidx.compose.ui.Modifier
 import androidx.compose.ui.focus.FocusRequester
 import androidx.compose.ui.focus.focusRequester
 import androidx.compose.ui.graphics.Color
 import androidx.compose.ui.input.nestedscroll.nestedScroll
+import androidx.compose.ui.platform.LocalContext
 import androidx.compose.ui.res.painterResource
 import androidx.compose.ui.semantics.Role
 import androidx.compose.ui.text.TextRange
@@ -63,16 +67,23 @@ import androidx.compose.ui.text.input.TextFieldValue
 import androidx.compose.ui.text.input.VisualTransformation
 import androidx.compose.ui.text.style.TextOverflow
 import androidx.compose.ui.unit.dp
+import androidx.core.net.toUri
 import androidx.lifecycle.compose.collectAsStateWithLifecycle
 import dev.nikarh.bthandoff.R
 import dev.nikarh.bthandoff.core.Store
 import dev.nikarh.bthandoff.proto.Household
 import dev.nikarh.bthandoff.proto.Pairing
 import dev.nikarh.bthandoff.service.HandoffService
+import dev.nikarh.bthandoff.service.Updater
+import kotlinx.coroutines.launch
+import android.provider.Settings as SystemSettings
 
 /** Settings: this phone's name and root, the household key and its QR codes, the relay, and what runs. */
 class SettingsActivity : ComponentActivity() {
     private var permitted by mutableStateOf(false)
+
+    /** Exempt from battery optimization: some phones stop background apps that aren't. */
+    private var unrestricted by mutableStateOf(false)
 
     /** A scanned text given by a test over adb, in debug builds only (see docs/testing.md). */
     private var injected by mutableStateOf<String?>(null)
@@ -94,7 +105,9 @@ class SettingsActivity : ComponentActivity() {
                 Settings(
                     store = store,
                     permitted = permitted,
+                    unrestricted = unrestricted,
                     onGrant = { requestPermissions.launch(permissionsToAsk()) },
+                    onBattery = ::askUnrestricted,
                     restart = { HandoffService.start(this, restart = true) },
                     onBack = ::finish,
                     clipboard = getSystemService(ClipboardManager::class.java),
@@ -113,6 +126,14 @@ class SettingsActivity : ComponentActivity() {
     override fun onResume() {
         super.onResume()
         permitted = HandoffService.permitted(this)
+        unrestricted = getSystemService(PowerManager::class.java)?.isIgnoringBatteryOptimizations(packageName) == true
+    }
+
+    // Asking for the exemption directly is what Google Play restricts; this app isn't on it, and a handoff that comes
+    // too late is useless
+    @SuppressLint("BatteryLife")
+    private fun askUnrestricted() {
+        startActivity(Intent(SystemSettings.ACTION_REQUEST_IGNORE_BATTERY_OPTIMIZATIONS, "package:$packageName".toUri()))
     }
 
     private fun inject(intent: Intent?) {
@@ -133,7 +154,9 @@ private enum class Editing { NAME, KEY, RELAY }
 private fun Settings(
     store: Store,
     permitted: Boolean,
+    unrestricted: Boolean,
     onGrant: () -> Unit,
+    onBattery: () -> Unit,
     restart: () -> Unit,
     onBack: () -> Unit,
     clipboard: ClipboardManager?,
@@ -153,6 +176,23 @@ private fun Settings(
     var showQr by remember { mutableStateOf(false) }
     var info by remember { mutableStateOf<String?>(null) }
     val keyBytes = Household.parseKey(key)
+    val ctx = LocalContext.current
+    val coroutines = rememberCoroutineScope()
+    val version = remember { Updater.version(ctx) }
+    val available by Updater.available.collectAsStateWithLifecycle()
+    val progress by Updater.progress.collectAsStateWithLifecycle()
+    var checkUpdates by remember { mutableStateOf(store.checkUpdates) }
+    var checking by remember { mutableStateOf(false) }
+
+    fun checkNow() {
+        if (checking) return
+        checking = true
+        coroutines.launch {
+            val now = System.currentTimeMillis()
+            if (Updater.check(ctx)) store.updateChecked = now
+            checking = false
+        }
+    }
 
     fun saveKey(k: String) {
         store.key = k
@@ -354,6 +394,37 @@ private fun Settings(
                     },
                 )
             }
+            group("Updates") {
+                SwitchItem(
+                    R.drawable.ic_update,
+                    "Check for updates",
+                    "Once a day, from the releases on GitHub",
+                    checked = checkUpdates,
+                    onChange = {
+                        checkUpdates = it
+                        store.checkUpdates = it
+                        if (it) checkNow() else Updater.available.value = null
+                    },
+                )
+                val update = available
+                Item(
+                    R.drawable.ic_check,
+                    "Version",
+                    when {
+                        progress != null -> progress!!
+                        update != null -> "$version · ${update.version} is out: tap to install"
+                        checking -> "$version · checking…"
+                        else -> version
+                    },
+                    onClick = {
+                        if (update == null) {
+                            checkNow()
+                        } else if (Updater.mayInstall(ctx)) {
+                            coroutines.launch { Updater.install(ctx, update) }
+                        }
+                    },
+                )
+            }
             group("Status") {
                 Item(
                     R.drawable.ic_bluetooth,
@@ -374,6 +445,16 @@ private fun Settings(
                         useRoot -> "Running without root, refused or not there: headphones and speakers"
                         else -> "Running: headphones and speakers"
                     },
+                )
+                Item(
+                    R.drawable.ic_battery,
+                    "Battery",
+                    if (unrestricted) {
+                        "Unrestricted: runs in the background"
+                    } else {
+                        "Optimized: tap to let it run in the background, which some phones stop otherwise"
+                    },
+                    onClick = if (unrestricted) null else onBattery,
                 )
                 Item(R.drawable.ic_tag, "This phone's id", Household.idHex(store.sender), monospace = true)
             }

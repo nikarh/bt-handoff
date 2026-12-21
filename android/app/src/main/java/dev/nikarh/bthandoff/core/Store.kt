@@ -48,6 +48,21 @@ class Store(
         get() = prefs.getBoolean(USE_ROOT, false)
         set(v) = prefs.edit { putBoolean(USE_ROOT, v) }
 
+    /** Whether the app asks GitHub once a day for a newer release (service/Updater.kt). On until turned off. */
+    var checkUpdates: Boolean
+        get() = prefs.getBoolean(CHECK_UPDATES, true)
+        set(v) = prefs.edit { putBoolean(CHECK_UPDATES, v) }
+
+    /** When it last asked, in milliseconds. */
+    var updateChecked: Long
+        get() = prefs.getLong(UPDATE_CHECKED, 0)
+        set(v) = prefs.edit { putLong(UPDATE_CHECKED, v) }
+
+    /** The release a notification already told about: once per release. */
+    var updateNotified: String?
+        get() = prefs.getString(UPDATE_NOTIFIED, null)
+        set(v) = prefs.edit { putString(UPDATE_NOTIFIED, v) }
+
     /**
      * Debug builds only: simulated Bluetooth devices instead of the phone's (bt/Simulated.kt), with the addresses of
      * those connected at the start, comma-separated. Null when off. Set by demo/ through `run-as`.
@@ -109,5 +124,8 @@ class Store(
         const val RELAY_ALWAYS = "relay_always"
         const val USE_ROOT = "use_root"
         const val SIMULATE = "simulate"
+        const val CHECK_UPDATES = "check_updates"
+        const val UPDATE_CHECKED = "update_checked"
+        const val UPDATE_NOTIFIED = "update_notified"
     }
 }

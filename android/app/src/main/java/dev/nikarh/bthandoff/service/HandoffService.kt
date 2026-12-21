@@ -35,6 +35,7 @@ import kotlinx.coroutines.CoroutineScope
 import kotlinx.coroutines.Dispatchers
 import kotlinx.coroutines.SupervisorJob
 import kotlinx.coroutines.cancel
+import kotlinx.coroutines.delay
 import kotlinx.coroutines.flow.MutableStateFlow
 import kotlinx.coroutines.flow.StateFlow
 import kotlinx.coroutines.flow.asStateFlow
@@ -46,6 +47,7 @@ import kotlinx.coroutines.launch
  */
 class HandoffService : Service() {
     private var scope: CoroutineScope? = null
+    private val updates = CoroutineScope(SupervisorJob() + Dispatchers.Main.immediate)
     private var registry: Registry? = null
     private var root: RootControl? = null
     private var ble: Ble? = null
@@ -59,6 +61,19 @@ class HandoffService : Service() {
         super.onCreate()
         channels(this)
         startForeground(SERVICE_NOTIFICATION, serviceNotification(), ServiceInfo.FOREGROUND_SERVICE_TYPE_CONNECTED_DEVICE)
+        updates.launch { checkForUpdates() }
+    }
+
+    /** Once a day while the setting is on; not in the recordings of demo/, whose devices are simulated. */
+    private suspend fun checkForUpdates() {
+        val store = Store(this)
+        while (true) {
+            val now = System.currentTimeMillis()
+            if (store.checkUpdates && store.simulate == null && now - store.updateChecked >= Updater.CHECK_EVERY_MS) {
+                if (Updater.check(this)) store.updateChecked = now
+            }
+            delay(UPDATE_TICK_MS)
+        }
     }
 
     override fun onStartCommand(
@@ -74,6 +89,7 @@ class HandoffService : Service() {
     }
 
     override fun onDestroy() {
+        updates.cancel()
         teardown()
         super.onDestroy()
     }
@@ -240,6 +256,8 @@ class HandoffService : Service() {
             .setContentText(getString(R.string.service_text))
             .setContentIntent(open)
             .setOngoing(true)
+            // A group of its own: Android would bundle it with the moves, and a tap on the bundle opens the app, not the picker
+            .setGroup(CHANNEL_SERVICE)
             .build()
     }
 
@@ -255,6 +273,7 @@ class HandoffService : Service() {
                 .setContentTitle(getString(R.string.moved, d.name, to))
                 .setAutoCancel(true)
                 .setTimeoutAfter(MOVED_TIMEOUT_MS)
+                .setGroup(CHANNEL_MOVES)
                 .build()
         nm.notify(d.mac.hashCode(), n)
     }
@@ -271,8 +290,10 @@ class HandoffService : Service() {
         private const val ACTION_RESTART = "dev.nikarh.bthandoff.RESTART"
         private const val CHANNEL_SERVICE = "service"
         private const val CHANNEL_MOVES = "moves"
+        const val CHANNEL_UPDATES = "updates"
         private const val SERVICE_NOTIFICATION = 1
         private const val MOVED_TIMEOUT_MS = 30_000L
+        private const val UPDATE_TICK_MS = 3_600_000L
 
         private val agent0 = MutableStateFlow<Agent?>(null)
 
@@ -308,6 +329,9 @@ class HandoffService : Service() {
             )
             nm.createNotificationChannel(
                 NotificationChannel(CHANNEL_MOVES, ctx.getString(R.string.channel_moves), NotificationManager.IMPORTANCE_DEFAULT),
+            )
+            nm.createNotificationChannel(
+                NotificationChannel(CHANNEL_UPDATES, ctx.getString(R.string.channel_updates), NotificationManager.IMPORTANCE_DEFAULT),
             )
         }
     }
