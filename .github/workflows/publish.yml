@@ -198,6 +198,13 @@ jobs:
           path: out/bt-handoff-unsigned.apk
           if-no-files-found: error
           retention-days: 1
+      # R8's map of the release's class names, to decode stack traces: published next to the APK.
+      - uses: actions/upload-artifact@cf430e030ddbb5b0abf93d22962f4752f3646cd9 # v7.0.2
+        with:
+          name: dist-apk-mapping
+          path: out/bt-handoff-mapping.txt.gz
+          if-no-files-found: error
+          retention-days: 1
 
   # The only place the Android keystore is used. Runs nothing but the runner's own Android SDK (apksigner, zipalign)
   # and coreutils, on the APK the android job built, and checks the signature is the documented certificate's.
@@ -268,12 +275,15 @@ jobs:
     steps:
       - uses: actions/download-artifact@9000827ccba6bdab643e8b6fd33ac0654aef8333 # v8.0.2
         with:
-          name: dist-apk
+          pattern: dist-apk*
+          merge-multiple: true
           path: out
-      - name: Attest the provenance of the APK
+      - name: Attest the provenance of the APK and its R8 map
         uses: actions/attest@1e69f48acb82d1966a394da916b4c1698aa569d6 # v4.2.2
         with:
-          subject-path: out/bt-handoff.apk
+          subject-path: |
+            out/bt-handoff.apk
+            out/bt-handoff-mapping.txt.gz
 
   # The checksums of the release files and their signature.
   sign:

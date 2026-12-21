@@ -39,10 +39,22 @@ android {
 
     buildTypes {
         release {
-            // The root helper is started by class name through app_process, so names must stay.
-            isMinifyEnabled = false
+            // R8: the root helper, started by class name through app_process, is kept in proguard-rules.pro.
+            isMinifyEnabled = true
+            isShrinkResources = true
+            proguardFiles(getDefaultProguardFile("proguard-android-optimize.txt"), "proguard-rules.pro")
             signingConfig = if (unsigned) null else signingConfigs.getByName("debug")
         }
+    }
+
+    // The app is in English only: the translations of the libraries (Compose, CameraX, AppCompat) would mix languages.
+    androidResources {
+        localeFilters += "en"
+    }
+
+    // Metadata only kotlin-reflect and kotlinx-coroutines-debug read, neither of which the app has.
+    packaging {
+        resources.excludes += setOf("kotlin/**", "META-INF/*.version", "DebugProbesKt.bin")
     }
 
     dependenciesInfo {

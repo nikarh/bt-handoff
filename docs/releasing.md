@@ -42,6 +42,7 @@ the newest file:
 | `bt-handoff-x86_64-linux-musl.tar.gz`, `bt-handoff-aarch64-linux-musl.tar.gz` | The static daemon (musl), for any Linux |
 | `bt-handoff-<arch>-linux-<gnu\|gnu-openssl\|musl>.tar.gz.spdx.json` | The SBOM of each archive (SPDX 2.3 JSON, by Syft): the crates its binary is built from |
 | `bt-handoff.apk` | The Android app (Android 12 or later), signed with the release key |
+| `bt-handoff-mapping.txt.gz` | R8's map of the app's class names, to decode its stack traces (`retrace`) |
 | `SHA256SUMS`, `SHA256SUMS.asc` | Checksums of all of the above and their detached GPG signature |
 
 Each archive is flat: `bt-handoff` (mode 0755), `bt-handoff.service` (the systemd user unit, which runs

@@ -57,9 +57,9 @@ import androidx.lifecycle.compose.LocalLifecycleOwner
 import com.google.zxing.BarcodeFormat
 import com.google.zxing.BinaryBitmap
 import com.google.zxing.EncodeHintType
-import com.google.zxing.MultiFormatReader
 import com.google.zxing.PlanarYUVLuminanceSource
 import com.google.zxing.common.HybridBinarizer
+import com.google.zxing.qrcode.QRCodeReader
 import com.google.zxing.qrcode.QRCodeWriter
 import dev.nikarh.bthandoff.R
 import dev.nikarh.bthandoff.bt.JoinClient
@@ -89,7 +89,7 @@ fun ScanScreen(
                     val p = future.get()
                     provider = p
                     val preview = Preview.Builder().build().also { it.surfaceProvider = view.surfaceProvider }
-                    val reader = MultiFormatReader()
+                    val reader = QRCodeReader()
                     val analysis = ImageAnalysis.Builder().setBackpressureStrategy(ImageAnalysis.STRATEGY_KEEP_ONLY_LATEST).build()
                     val done = AtomicBoolean(false)
                     analysis.setAnalyzer(ContextCompat.getMainExecutor(viewContext)) { image ->
