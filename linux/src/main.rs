@@ -118,7 +118,7 @@ fn pair(json: bool) -> Result<(), String> {
         out(&pairing::qr_json(&pairing::key_qr_text(&key))?);
         return Ok(());
     }
-    out(&pairing::render_qr(&pairing::key_qr_text(&key))?);
+    out(&pairing::render_qr(&pairing::key_qr_text(&key), std::io::IsTerminal::is_terminal(&std::io::stdout()))?);
     out("Scan it in BT handoff on the phone (Settings → Scan QR). It holds the household key: don't share it.");
     Ok(())
 }
@@ -148,7 +148,10 @@ async fn join_inner(json: bool) -> Result<(), String> {
     if json {
         out(&pairing::qr_json(&pairing::join_qr_text(&secret))?);
     } else {
-        out(&pairing::render_qr(&pairing::join_qr_text(&secret))?);
+        out(&pairing::render_qr(
+            &pairing::join_qr_text(&secret),
+            std::io::IsTerminal::is_terminal(&std::io::stdout()),
+        )?);
         out("Scan it in BT handoff on a phone of the household (Settings → Scan QR), near this computer. Waiting…");
     }
     let key = pairing::receive_key(secret, Duration::from_secs(600)).await?;
