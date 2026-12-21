@@ -48,12 +48,6 @@ class Store(
         get() = prefs.getBoolean(USE_ROOT, false)
         set(v) = prefs.edit { putBoolean(USE_ROOT, v) }
 
-    /** Whether the service starts by itself after a reboot or an update of the app (service/BootReceiver.kt). On
-     * until turned off; otherwise it starts when the app or its picker is opened. */
-    var startAtBoot: Boolean
-        get() = prefs.getBoolean(START_AT_BOOT, true)
-        set(v) = prefs.edit { putBoolean(START_AT_BOOT, v) }
-
     /** Whether the app asks GitHub once a day for a newer release (service/Updater.kt). Off until turned on. */
     var checkUpdates: Boolean
         get() = prefs.getBoolean(CHECK_UPDATES, false)
@@ -129,7 +123,6 @@ class Store(
         const val RELAY = "relay"
         const val RELAY_ALWAYS = "relay_always"
         const val USE_ROOT = "use_root"
-        const val START_AT_BOOT = "start_at_boot"
         const val SIMULATE = "simulate"
         const val CHECK_UPDATES = "check_updates"
         const val UPDATE_CHECKED = "update_checked"
