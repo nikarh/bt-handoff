@@ -22,6 +22,7 @@ import androidx.compose.foundation.layout.width
 import androidx.compose.foundation.layout.windowInsetsPadding
 import androidx.compose.foundation.lazy.LazyColumn
 import androidx.compose.foundation.lazy.items
+import androidx.compose.foundation.lazy.rememberLazyListState
 import androidx.compose.foundation.shape.RoundedCornerShape
 import androidx.compose.material3.Icon
 import androidx.compose.material3.IconButton
@@ -93,7 +94,8 @@ private fun Picker(
     onMove: (String) -> Unit,
 ) {
     val l = listing()
-    val devices = rememberShownOrder(l.movable)
+    val list = rememberLazyListState()
+    val devices = rememberShownOrder(l.movable, list)
     val row = deviceRowHeight()
 
     Box(
@@ -152,7 +154,7 @@ private fun Picker(
                         }
 
                         else -> {
-                            LazyColumn(Modifier.fillMaxSize()) {
+                            LazyColumn(Modifier.fillMaxSize(), state = list) {
                                 items(devices, key = { it.device.mac }) { d ->
                                     DeviceRow(
                                         d,
