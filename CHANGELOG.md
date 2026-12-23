@@ -5,10 +5,6 @@ All notable changes to this project are documented in this file. The format is b
 
 ## [0.2.1] - 2026-12-23
 
-### Features
-
-- **android:** Settings → Start by itself (#12) by @nikarh in #12
-
 ### Fixes
 
 - **android:** The device lists open at the top, not scrolled down (#14) by @nikarh in #14
