@@ -1,6 +1,6 @@
 [package]
 name = "bt-handoff"
-version = "0.2.0"
+version = "0.2.1"
 edition = "2024"
 description = "Move Bluetooth devices between your own hosts with one tap"
 license = "MIT OR Apache-2.0"
