@@ -16,6 +16,7 @@ import androidx.compose.foundation.layout.height
 import androidx.compose.foundation.layout.padding
 import androidx.compose.foundation.layout.size
 import androidx.compose.foundation.layout.width
+import androidx.compose.foundation.lazy.LazyListState
 import androidx.compose.foundation.shape.CircleShape
 import androidx.compose.material3.CircularProgressIndicator
 import androidx.compose.material3.Icon
@@ -89,17 +90,27 @@ fun listing(): Listing {
 /**
  * [devices] in the order they had when the screen was shown (connected here first, then by how recently each was
  * connected, then by name), with devices that came since at the end. It is computed again each time the screen
- * starts, never while it is on screen.
+ * starts, never while it is on screen, and [list] is then at the top.
  */
 @Composable
-fun rememberShownOrder(devices: List<DeviceState>): List<DeviceState> {
+fun rememberShownOrder(
+    devices: List<DeviceState>,
+    list: LazyListState,
+): List<DeviceState> {
     val ctx = LocalContext.current
     val current by rememberUpdatedState(devices)
-    var usage by remember { mutableStateOf(emptyMap<String, Usage>()) }
-    var order by remember { mutableStateOf(emptyList<String>()) }
+
+    fun load() = Demo.usage ?: Store(ctx).usage()
+
+    fun sorted(by: Map<String, Usage>) = current.sortedWith(usageOrder(by)).map { it.device.mac }
+    // Loaded before the first frame: a list that reorders after it scrolls along with the row that was first.
+    var usage by remember { mutableStateOf(load()) }
+    var order by remember { mutableStateOf(sorted(usage)) }
     LifecycleEventEffect(Lifecycle.Event.ON_START) {
-        usage = Demo.usage ?: Store(ctx).usage()
-        order = current.sortedWith(usageOrder(usage)).map { it.device.mac }
+        usage = load()
+        order = sorted(usage)
+        // Otherwise the list follows the row that was first to its new place.
+        list.requestScrollToItem(0)
     }
     val shown = keepOrder(order, devices, usageOrder(usage))
     // Devices that came while the screen is on keep the place they got.
