@@ -64,6 +64,7 @@ import com.google.zxing.qrcode.QRCodeReader
 import com.google.zxing.qrcode.QRCodeWriter
 import dev.nikarh.bthandoff.R
 import dev.nikarh.bthandoff.bt.JoinClient
+import dev.nikarh.bthandoff.proto.Pairing
 import java.util.concurrent.atomic.AtomicBoolean
 
 /** Scans a bthandoff: QR code with the camera (ZXing, on the device). Other codes are ignored. */
@@ -168,6 +169,32 @@ private fun qrBitmap(text: String): Bitmap? =
         }
         b
     }.getOrNull()
+
+/** Asks before acting on a code that came from another app: any app or web page can open one. */
+@Composable
+fun ConfirmCodeDialog(
+    code: Pairing.Code,
+    close: () -> Unit,
+    accept: () -> Unit,
+) {
+    val join = code is Pairing.Code.Key
+    AlertDialog(
+        onDismissRequest = close,
+        icon = { Icon(painterResource(R.drawable.ic_key), contentDescription = null) },
+        title = { Text(if (join) "Join this household?" else "Add this host?") },
+        text = {
+            Text(
+                if (join) {
+                    "Its hosts can then take devices from this phone. Join only if you just scanned the code of a host of yours."
+                } else {
+                    "It gets your household key, and can then take your devices. Add it only if you just scanned the code it shows."
+                },
+            )
+        },
+        confirmButton = { TextButton(onClick = accept) { Text(if (join) "Join" else "Add") } },
+        dismissButton = { TextButton(onClick = close) { Text("Cancel") } },
+    )
+}
 
 /** Hands the key to a new host that shows a join code, and says how it went. */
 @Composable

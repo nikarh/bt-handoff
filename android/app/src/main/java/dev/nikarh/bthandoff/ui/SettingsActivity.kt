@@ -89,6 +89,9 @@ class SettingsActivity : ComponentActivity() {
     /** A scanned text given by a test over adb, in debug builds only (see docs/testing.md). */
     private var injected by mutableStateOf<String?>(null)
 
+    /** The text of a code that another app opened, such as the camera. */
+    private var opened by mutableStateOf<String?>(null)
+
     private val requestPermissions =
         registerForActivityResult(ActivityResultContracts.RequestMultiplePermissions()) {
             permitted = HandoffService.permitted(this)
@@ -101,6 +104,8 @@ class SettingsActivity : ComponentActivity() {
         val store = Store(this)
         permitted = HandoffService.permitted(this)
         inject(intent)
+        // Not again when the activity is recreated
+        if (savedInstanceState == null) open(intent)
         setContent {
             AppTheme {
                 Settings(
@@ -110,10 +115,12 @@ class SettingsActivity : ComponentActivity() {
                     onGrant = { requestPermissions.launch(permissionsToAsk()) },
                     onBattery = ::askUnrestricted,
                     restart = { HandoffService.start(this, restart = true) },
-                    onBack = ::finish,
+                    onBack = ::back,
                     clipboard = getSystemService(ClipboardManager::class.java),
                     injected = injected,
                     consumeInjected = { injected = null },
+                    opened = opened,
+                    consumeOpened = { opened = null },
                 )
             }
         }
@@ -122,6 +129,7 @@ class SettingsActivity : ComponentActivity() {
     override fun onNewIntent(intent: Intent) {
         super.onNewIntent(intent)
         inject(intent)
+        open(intent)
     }
 
     override fun onResume() {
@@ -135,6 +143,18 @@ class SettingsActivity : ComponentActivity() {
     @SuppressLint("BatteryLife")
     private fun askUnrestricted() {
         startActivity(Intent(SystemSettings.ACTION_REQUEST_IGNORE_BATTERY_OPTIMIZATIONS, "package:$packageName".toUri()))
+    }
+
+    /** The code of a link, unless it's an old one: the recent apps start the activity with the intent it had. */
+    private fun open(intent: Intent) {
+        if (intent.flags and Intent.FLAG_ACTIVITY_LAUNCHED_FROM_HISTORY != 0) return
+        if (intent.action == Intent.ACTION_VIEW) intent.dataString?.let { opened = it }
+    }
+
+    /** To the app's main screen, also when a code opened settings without it. */
+    private fun back() {
+        if (isTaskRoot) startActivity(Intent(this, MainActivity::class.java))
+        finish()
     }
 
     private fun inject(intent: Intent?) {
@@ -163,6 +183,8 @@ private fun Settings(
     clipboard: ClipboardManager?,
     injected: String?,
     consumeInjected: () -> Unit,
+    opened: String?,
+    consumeOpened: () -> Unit,
 ) {
     val status by HandoffService.status.collectAsStateWithLifecycle()
     var name by remember { mutableStateOf(store.name) }
@@ -174,6 +196,7 @@ private fun Settings(
     var scanning by remember { mutableStateOf(false) }
     var replaceWith by remember { mutableStateOf<ByteArray?>(null) }
     var joinSecret by remember { mutableStateOf<ByteArray?>(null) }
+    var confirm by remember { mutableStateOf<Pairing.Code?>(null) }
     var showQr by remember { mutableStateOf(false) }
     var info by remember { mutableStateOf<String?>(null) }
     val keyBytes = Household.parseKey(key)
@@ -201,17 +224,28 @@ private fun Settings(
         restart()
     }
 
-    fun scanned(text: String) {
+    fun join(k: ByteArray) {
+        saveKey(Household.formatKey(k))
+        info = "Key saved: this phone is in the household now"
+    }
+
+    /** Acts on a code. One from [outside] the app is asked about first: it may not be one the user scanned. */
+    fun scanned(
+        text: String,
+        outside: Boolean = false,
+    ) {
         scanning = false
+        // It may have changed since this screen was opened
+        key = store.key
+        val current = Household.parseKey(key)
         when (val code = Pairing.parse(text)) {
             is Pairing.Code.Key -> {
                 when {
-                    keyBytes == null -> {
-                        saveKey(Household.formatKey(code.key))
-                        info = "Key saved: this phone is in the household now"
+                    current == null -> {
+                        if (outside) confirm = code else join(code.key)
                     }
 
-                    keyBytes.contentEquals(code.key) -> {
+                    current.contentEquals(code.key) -> {
                         info = "This phone already has that key"
                     }
 
@@ -222,10 +256,10 @@ private fun Settings(
             }
 
             is Pairing.Code.Join -> {
-                if (keyBytes == null) {
-                    info = "Scan or set the household key first: there's nothing to hand over yet"
-                } else {
-                    joinSecret = code.secret
+                when {
+                    current == null -> info = "Scan or set the household key first: there's nothing to hand over yet"
+                    outside -> confirm = code
+                    else -> joinSecret = code.secret
                 }
             }
 
@@ -239,6 +273,13 @@ private fun Settings(
         injected?.let {
             consumeInjected()
             scanned(it)
+        }
+    }
+    LaunchedEffect(opened) {
+        opened?.let {
+            consumeOpened()
+            editing = null
+            scanned(it, outside = true)
         }
     }
 
@@ -301,11 +342,23 @@ private fun Settings(
             confirmButton = {
                 TextButton(onClick = {
                     replaceWith = null
-                    saveKey(Household.formatKey(k))
-                    info = "Key saved: this phone is in the household now"
+                    join(k)
                 }) { Text("Replace") }
             },
             dismissButton = { TextButton(onClick = { replaceWith = null }) { Text("Keep") } },
+        )
+    }
+    confirm?.let { code ->
+        ConfirmCodeDialog(
+            code,
+            close = { confirm = null },
+            accept = {
+                confirm = null
+                when (code) {
+                    is Pairing.Code.Key -> join(code.key)
+                    is Pairing.Code.Join -> joinSecret = code.secret
+                }
+            },
         )
     }
     joinSecret?.let { secret ->
