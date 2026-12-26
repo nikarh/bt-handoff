@@ -1,6 +1,6 @@
 # bt-handoff
 
-Move a Bluetooth device (headphones, speakers, gamepads, keyboards) between your own Linux and Android devices with
+Move a Bluetooth device (headphones, speakers, gamepads, mice) between your own Linux and Android devices with
 one tap: the device that takes it sends a signed claim over BLE, the local network and an internet relay at once,
 and the device that holds it lets go. Nothing moves on its own.
 

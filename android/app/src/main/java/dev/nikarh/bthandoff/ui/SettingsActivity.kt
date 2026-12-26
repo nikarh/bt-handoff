@@ -344,7 +344,7 @@ private fun Settings(
                 SwitchItem(
                     R.drawable.ic_shield,
                     "Use root",
-                    "Moves gamepads and keyboards too, and keeps a device from coming back by itself. Asks for root access (su).",
+                    "Moves gamepads and mice too, and keeps a device from coming back by itself. Asks for root access (su).",
                     checked = useRoot,
                     onChange = {
                         useRoot = it

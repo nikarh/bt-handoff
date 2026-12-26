@@ -171,14 +171,19 @@ impl Agent {
         }
     }
 
+    async fn paired(&self) -> Vec<Device> {
+        self.bluez.devices().await.unwrap_or_else(|e| {
+            tracing::warn!("listing devices: {e}");
+            Vec::new()
+        })
+    }
+
+    fn moves(&self, d: &Device) -> bool {
+        d.movable() && !self.cfg.ignore.contains(&d.mac)
+    }
+
     async fn movable(&self) -> Vec<Device> {
-        match self.bluez.devices().await {
-            Ok(d) => d.into_iter().filter(|d| d.movable() && !self.cfg.ignore.contains(&d.mac)).collect(),
-            Err(e) => {
-                tracing::warn!("listing devices: {e}");
-                Vec::new()
-            }
-        }
+        self.paired().await.into_iter().filter(|d| self.moves(d)).collect()
     }
 
     fn name_of(&self, sender: SenderId) -> String {
@@ -343,14 +348,18 @@ impl Agent {
     }
 
     /// BLE scanning costs power and can disturb audio, so by default it runs only while it matters: a device is
-    /// connected here (someone may claim it), or this host just took or looked for one.
+    /// connected here (someone may claim it), or this host just took or looked for one. It also keeps LE input devices
+    /// from reconnecting, so the first of these gives way to them.
     async fn update_scan(&self) {
         let want = match self.cfg.ble_scan {
             BleScan::Always => true,
             BleScan::Never => false,
             BleScan::Auto => {
                 let soon = self.lock().scan_until.is_some_and(|t| t > Instant::now());
-                soon || self.movable().await.iter().any(|d| d.connected)
+                soon || {
+                    let paired = self.paired().await;
+                    paired.iter().any(|d| d.connected && self.moves(d)) && !paired.iter().any(Device::awaited)
+                }
             }
         };
         if want == self.lock().scanning {
@@ -550,7 +559,11 @@ impl Agent {
     }
 
     pub async fn on_connected(&self, path: &str, connected: bool) {
-        let Some(d) = self.movable().await.into_iter().find(|d| d.path == path) else { return };
+        let Some(d) = self.movable().await.into_iter().find(|d| d.path == path) else {
+            // Not ours to move, but the scan depends on it
+            self.update_scan().await;
+            return;
+        };
         let id = self.cfg.keys.device_id(&d.mac);
         if connected {
             tracing::info!("{} connected here", d.name);
@@ -622,6 +635,9 @@ impl Agent {
             }
             Err(_) => tokio::time::timeout(limit.saturating_sub(ESCALATE), &mut wait).await.ok().flatten(),
         };
+        // The answer is in: a scan would only keep an LE device from connecting
+        self.lock().scan_until = None;
+        self.update_scan().await;
         let released = releaser.is_some();
         tracing::info!(
             "taking {}: {}",
@@ -694,7 +710,25 @@ mod tests {
             icon: "audio-headset".into(),
             connected: false,
             blocked: false,
+            hogp: false,
         }
+    }
+
+    #[test]
+    fn keyboards_stay_where_they_are() {
+        let icon = |icon: &str| Device { icon: icon.into(), ..dev("", "") }.movable();
+        assert!(icon("audio-headset") && icon("input-gaming") && icon("input-mouse"));
+        assert!(!icon("input-keyboard") && !icon("phone"));
+    }
+
+    #[test]
+    fn a_disconnected_le_input_device_is_awaited() {
+        let keyboard = Device { hogp: true, ..dev("", "") };
+        assert!(keyboard.awaited());
+        assert!(!Device { connected: true, ..keyboard.clone() }.awaited());
+        // Given away to another host: it isn't to come back
+        assert!(!Device { blocked: true, ..keyboard }.awaited());
+        assert!(!dev("", "").awaited());
     }
 
     #[test]

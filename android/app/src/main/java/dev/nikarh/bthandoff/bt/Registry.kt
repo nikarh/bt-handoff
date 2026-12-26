@@ -186,9 +186,12 @@ class Registry(
             }
         }
 
+        /** What a device is, or null for one that isn't moved: keyboards stay with the host they pick themselves. */
         fun kind(d: BluetoothDevice): Kind? {
-            val major = runCatching { d.bluetoothClass?.majorDeviceClass }.getOrNull()
+            val cls = runCatching { d.bluetoothClass }.getOrNull()
+            val major = cls?.majorDeviceClass
             return when {
+                major == BluetoothClass.Device.Major.PERIPHERAL && cls.deviceClass and 0x40 != 0 -> null
                 major == BluetoothClass.Device.Major.AUDIO_VIDEO -> Kind.AUDIO
                 major == BluetoothClass.Device.Major.PERIPHERAL -> Kind.INPUT
                 runCatching { d.uuids.orEmpty().any { it.toString() in HID_UUIDS } }.getOrDefault(false) -> Kind.INPUT
