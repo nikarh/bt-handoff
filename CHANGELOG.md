@@ -3,7 +3,21 @@
 All notable changes to this project are documented in this file. The format is based on
 [Keep a Changelog](https://keepachangelog.com/en/1.1.0/), versions follow [Semantic Versioning](https://semver.org).
 
+## [0.2.2] - 2026-12-26
+
+### Features
+
+- **android:** Open codes scanned with a camera app (#17) by @nikarh in #17
+
+### Fixes
+
+- Leave keyboards alone, and don't scan while an LE input device is reconnecting (#16) by @nikarh in #16
+
 ## [0.2.1] - 2026-12-23
+
+### Features
+
+- **android:** Settings → Start by itself (#12) by @nikarh in #12
 
 ### Fixes
 
@@ -69,6 +83,7 @@ All notable changes to this project are documented in this file. The format is b
 - Record the README's animation from real runs in a Linux VM and an Android emulator by @nikarh
 - **readme:** Install, how hosts talk to each other, the relay, the firewall, security, verifying downloads, the animation by @nikarh
 
+[0.2.2]: https://github.com/nikarh/bt-handoff/compare/v0.2.1..v0.2.2
 [0.2.1]: https://github.com/nikarh/bt-handoff/compare/v0.2.0..v0.2.1
 [0.2.0]: https://github.com/nikarh/bt-handoff/compare/v0.1.0..v0.2.0
 
