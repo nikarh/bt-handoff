@@ -47,6 +47,20 @@
             android:launchMode="singleTop"
             android:parentActivityName=".ui.MainActivity" />
 
+        <!-- A code scanned with another app, such as the camera: its text is a bthandoff: link. Any app and web page
+             can open one, so settings asks before acting on it. -->
+        <activity-alias
+            android:name=".ui.OpenCode"
+            android:exported="true"
+            android:targetActivity=".ui.SettingsActivity">
+            <intent-filter>
+                <action android:name="android.intent.action.VIEW" />
+                <category android:name="android.intent.category.DEFAULT" />
+                <category android:name="android.intent.category.BROWSABLE" />
+                <data android:scheme="bthandoff" />
+            </intent-filter>
+        </activity-alias>
+
         <activity
             android:name=".ui.PickerActivity"
             android:excludeFromRecents="true"

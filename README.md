@@ -72,8 +72,11 @@ bt-handoff pair               # shows the key as a QR code, for a phone to scan
 On every other computer, a phone that is already in the household hands the key over:
 
 ```sh
-bt-handoff join               # shows a join code: scan it in the app (Settings → Scan a code)
+bt-handoff join               # shows a join code: scan it in the app (Settings → Scan a code) or with the camera*
 ```
+
+\* A camera app that opens app links brings the code to BT handoff, which asks before it acts on it. Not every camera
+app does: LineageOS's opens web links only.
 
 Day to day:
 

@@ -15,6 +15,10 @@ No network is needed for either: the phone that scans is next to the screen, so 
 | key | `bthandoff:key:<household key, unpadded base64url>` |
 | join | `bthandoff:join:<S, 32 random bytes, unpadded base64url>` |
 
+Both are links of the app's own scheme, which the Android app opens: a camera app that follows such links brings the
+code straight to it. Not all do (LineageOS's Aperture opens web links only); the scanner in the app always works. Any
+app or web page can open such a link as well, so the app asks before it acts on a code that came from outside.
+
 `S` is made new for every `join` and lives only until the key arrives or the join is abandoned.
 
 ## Handing the key to a host that shows a join code
