@@ -14,6 +14,8 @@ use crate::protocol::COMPANY;
 const BLUEZ: &str = "org.bluez";
 const DEVICE: &str = "org.bluez.Device1";
 const ADAPTER: &str = "org.bluez.Adapter1";
+/// HID over GATT: the service of keyboards, mice and gamepads that connect over Bluetooth LE.
+const HOGP: &str = "00001812-0000-1000-8000-00805f9b34fb";
 const PROPERTIES: &str = "org.freedesktop.DBus.Properties";
 const OBJECT_MANAGER: &str = "org.freedesktop.DBus.ObjectManager";
 
@@ -28,12 +30,21 @@ pub struct Device {
     pub icon: String,
     pub connected: bool,
     pub blocked: bool,
+    /// Whether it has the HID service of Bluetooth LE.
+    pub hogp: bool,
 }
 
 impl Device {
-    /// Audio and input devices are the ones worth moving between hosts.
+    /// Audio and input devices are the ones worth moving between hosts, except keyboards: they pick their host
+    /// themselves, and being without one is worse than having it on the wrong host.
     pub fn movable(&self) -> bool {
-        self.icon.starts_with("audio-") || self.icon.starts_with("input-")
+        self.icon.starts_with("audio-") || (self.icon.starts_with("input-") && self.icon != "input-keyboard")
+    }
+
+    /// Whether it is an LE input device that may be calling this host to reconnect. While a discovery runs, the
+    /// kernel listens from a random address and misses calls made to the adapter's own (directed advertising).
+    pub fn awaited(&self) -> bool {
+        self.hogp && !self.connected && !self.blocked
     }
 }
 
@@ -124,6 +135,7 @@ impl Bluez {
                     icon: get::<String>(d, "Icon").unwrap_or_default(),
                     connected: get::<bool>(d, "Connected").unwrap_or(false),
                     blocked: get::<bool>(d, "Blocked").unwrap_or(false),
+                    hogp: get::<Vec<String>>(d, "UUIDs").is_some_and(|u| u.iter().any(|u| u == HOGP)),
                 })
             })
             .collect();

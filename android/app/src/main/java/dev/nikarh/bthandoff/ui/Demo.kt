@@ -57,7 +57,7 @@ object Demo {
                 dev("00:00:00:00:00:02", "JBL Flip 6", Kind.AUDIO, Where.Here),
                 dev("00:00:00:00:00:03", "Pixel Buds Pro", Kind.AUDIO, Where.Free),
                 dev("00:00:00:00:00:04", "Xbox Wireless Controller", Kind.INPUT, Where.On(LAPTOP)),
-                dev("00:00:00:00:00:05", "MX Keys", Kind.INPUT, Where.Free),
+                dev("00:00:00:00:00:05", "MX Master 3S", Kind.INPUT, Where.Free),
                 dev("00:00:00:00:00:06", "Sony SRS-XB13 with a name too long to fit the row", Kind.AUDIO, Where.Free),
                 dev("00:00:00:00:00:07", "Car kit", Kind.AUDIO, Where.Free),
             )

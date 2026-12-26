@@ -221,9 +221,9 @@ fun NoDevices(
         Spacer(Modifier.height(4.dp))
         Text(
             if (tier == "root") {
-                "Pair headphones, speakers, gamepads or keyboards with this phone, and they show here."
+                "Pair headphones, speakers, gamepads or mice with this phone, and they show here."
             } else {
-                "Pair headphones or speakers with this phone, and they show here. Gamepads and keyboards need root."
+                "Pair headphones or speakers with this phone, and they show here. Gamepads and mice need root."
             },
             style = MaterialTheme.typography.bodyMedium,
             color = MaterialTheme.colorScheme.onSurfaceVariant,

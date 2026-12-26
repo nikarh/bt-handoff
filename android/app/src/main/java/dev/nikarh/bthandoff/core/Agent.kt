@@ -53,7 +53,7 @@ interface Control {
     /** Shown in settings. */
     val tier: String
 
-    /** Whether it can connect and disconnect HID devices (gamepads, keyboards). */
+    /** Whether it can connect and disconnect HID devices (gamepads, mice). */
     val canInput: Boolean
 
     /** Whether [refuse] really stops reconnects; otherwise the agent disconnects the device again when it comes. */

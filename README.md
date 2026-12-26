@@ -1,6 +1,6 @@
 # bt-handoff
 
-Move a Bluetooth device (headphones, a speaker, a gamepad, a keyboard) between your own Linux computers and Android
+Move a Bluetooth device (headphones, a speaker, a gamepad, a mouse) between your own Linux computers and Android
 phones with one tap on the one that should have it. The host that has the device lets it go, and keeps it from
 reconnecting on its own, without you touching that host.
 
@@ -32,8 +32,10 @@ ones you own. A new host gets the key from a QR code, without a network.
 | What | Linux | Android, ordinary app | Android, with root (opt-in) |
 |---|---|---|---|
 | Headphones and speakers (A2DP, hands-free) | yes | yes | yes |
-| Gamepads, keyboards, mice (HID) | yes | no | yes |
+| Gamepads, mice (HID) | yes | no | yes |
 | Keeps a released device from reconnecting | yes (BlueZ `Blocked`) | disconnects it again when it comes back | yes |
+
+Keyboards are left alone: they aren't listed, moved or refused.
 
 Linux needs no root: BlueZ lets the session user do all of it over D-Bus. On Android an ordinary app can connect and
 disconnect audio devices only; root adds input devices and a proper refusal, and the app asks for su only once you
@@ -95,7 +97,7 @@ A device that moves here or away shows a desktop notification (`notify-send`).
 | `relay_always` | send every frame through the relay too, not only as the last resort (default `false`) |
 | `peers` | hosts to send to directly, by address or name, where multicast doesn't reach |
 | `tailscale` | also send directly to the online hosts of your tailnet (default `true`; needs the `tailscale` command, does nothing without it) |
-| `ble_scan` | `auto` (listen while a device is connected here, and briefly after `list`/`take`), `always`, `never` |
+| `ble_scan` | `auto` (listen while a device is connected here, and briefly after `list`/`take`), `always`, `never`. Listening keeps Bluetooth LE keyboards, mice and gamepads from reconnecting, so `auto` pauses it while a paired one is disconnected; claims then come over the network or the relay |
 | `ignore` | addresses of paired devices to leave alone |
 
 ### Android
